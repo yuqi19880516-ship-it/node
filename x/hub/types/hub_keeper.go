@@ -309,6 +309,11 @@ type HubKeeper interface {
 	AcquireBusObjectiveEvidenceResponsibility(ctx context.Context, locator shared.BusObjectiveEvidenceResponsibilityV1) (shared.BusObjectiveEvidenceResponsibilityReceiptV1, error)
 	ReleaseBusObjectiveEvidenceResponsibility(ctx context.Context, locator shared.BusObjectiveEvidenceResponsibilityV1) (shared.BusObjectiveEvidenceResponsibilityReceiptV1, error)
 	AcquirePendingStageDuty(ctx context.Context, operatorAddress string) error
+	// ApplyPanelVerifierFault records a panel Verifier's fault and slashes
+	// its bond; it reports the amount taken.
+	ApplyPanelVerifierFault(ctx context.Context, fact TaskRoleFaultFact) (RoleFaultState, uint64, error)
+	// PayTreasuryShare pays a share of a slash from the treasury.
+	PayTreasuryShare(ctx context.Context, recipient string, amount uint64) (uint64, error)
 	// SetWorkerDispatchPause sets or clears one pause reason on the operator's
 	// service bond; it reports the reasons standing afterwards and whether
 	// anything changed.

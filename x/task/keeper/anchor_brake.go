@@ -3,6 +3,7 @@ package keeper
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 
 	"cosmossdk.io/collections"
@@ -148,6 +149,35 @@ func (k Keeper) anchorBrakeWithholds(ctx context.Context, params types.TaskParam
 	return true, k.AnchorBrake.Set(ctx, collections.Join(types.Hash32Key(modelID), row.Period), row)
 }
 
+// withholdAnchorVerifierSlash keeps the wrong-vote slash of a panel Verifier
+// with the rejection it derives from, whose Worker slash the brake has just
+// withheld: a pending effect while the brake is not released, nothing when it
+// was released with a discard. The pending row is keyed by the task and the
+// operator; its fault type tells it from the Worker's row.
+func (k Keeper) withholdAnchorVerifierSlash(ctx context.Context, params types.TaskParamsV1, modelID []byte, fact hubtypes.TaskRoleFaultFact, height uint64) error {
+	period, on := anchorBrakePeriod(params, height)
+	if !on {
+		return nil
+	}
+	row, found, err := k.readAnchorBrake(ctx, modelID, period)
+	if err != nil || !found || !row.Tripped || row.Released {
+		return err
+	}
+	operator, err := k.sessionAddressToStore("withheld slash operator", fact.OperatorAddress)
+	if err != nil {
+		return err
+	}
+	slot := sha256.Sum256(append(append([]byte("verifier"), fact.TaskID...), operator...))
+	if err := k.AnchorBrakePending.Set(ctx, collections.Join3(types.Hash32Key(modelID), row.Period, types.Hash32Key(slot[:])), internaltypes.AnchorBrakePendingEffect{
+		SessionId: bytes.Clone(fact.SessionID), TaskId: bytes.Clone(fact.TaskID), OperatorAddress: operator, FaultType: fact.FaultType,
+		EvidenceDigest: bytes.Clone(fact.EvidenceDigest), SlashBps: fact.SlashBps, WithheldHeight: height,
+	}); err != nil {
+		return err
+	}
+	row.PendingEffects++
+	return k.AnchorBrake.Set(ctx, collections.Join(types.Hash32Key(modelID), row.Period), row)
+}
+
 // ReleaseAnchorBrake ends a tripped brake of one model and period: the module
 // authority applies or discards the withheld Worker slashes. One message
 // resolves at most maxAnchorBrakeEffectsPerRelease effects; repeating it with
@@ -234,6 +264,23 @@ func (k Keeper) applyWithheldAnchorSlash(ctx context.Context, effect internaltyp
 	operator, err := k.sessionAddressFromStore("withheld slash operator", effect.OperatorAddress)
 	if err != nil {
 		return err
+	}
+	if effect.FaultType == hubtypes.FaultTypeAnchorVerifierWrongVote {
+		// A panel Verifier's withheld slash: applied now, with the re-audit
+		// opener's share. A slash the Hub refuses is dropped.
+		opener, rewardBps := "", uint32(0)
+		if audit, err := k.AnchorAudit.Get(ctx, types.NewTaskKey(effect.TaskId)); err == nil {
+			opener = audit.ReauditOpener
+		}
+		if params, err := k.ParamsForTask(ctx, types.NewTaskKey(effect.TaskId)); err == nil {
+			rewardBps = params.Verification.AnchorReauditRewardBps
+		}
+		k.applyOneAnchorWrongVoteFault(ctx, hubtypes.TaskRoleFaultFact{
+			SessionID: effect.SessionId, TaskID: effect.TaskId, OperatorAddress: operator, Duty: shared.DutyVerifier, FaultType: effect.FaultType,
+			ClassificationSource: shared.FailureClassificationSource_FAILURE_CLASSIFICATION_SOURCE_SETTLEMENT,
+			EvidenceDigest:       effect.EvidenceDigest, SlashBps: effect.SlashBps, Height: height,
+		}, opener, rewardBps)
+		return nil
 	}
 	cacheCtx, write := sdk.UnwrapSDKContext(ctx).CacheContext()
 	applied, err := k.hubKeeper.ApplyTaskRoleFault(sdk.WrapSDKContext(cacheCtx), hubtypes.TaskRoleFaultFact{

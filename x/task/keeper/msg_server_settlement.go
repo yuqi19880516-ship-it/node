@@ -760,7 +760,13 @@ func (k Keeper) applySettlementPlan(
 	if err := k.releaseTaskLiabilitiesForSettlement(ctx, inputs, height); err != nil {
 		return types.TaskSettlementState{}, err
 	}
-	if err := k.closeWorkerBatchTask(ctx, taskKey, held, inputs.Anchor != nil, anchorForfeitureOf(inputs.Anchor), inputs.AnchorSlashWithheld, height); err != nil {
+	forfeiture := anchorForfeitureOf(inputs.Anchor)
+	if inputs.Anchor == nil {
+		if frozen, err := k.ParamsForTask(ctx, taskKey); err == nil {
+			forfeiture = logprobForfeitureOf(inputs, frozen)
+		}
+	}
+	if err := k.closeWorkerBatchTask(ctx, taskKey, held, inputs.Anchor != nil, forfeiture, inputs.AnchorSlashWithheld, height); err != nil {
 		return types.TaskSettlementState{}, err
 	}
 	if err := k.payAnchorReauditFee(ctx, inputs, settlementID, height); err != nil {

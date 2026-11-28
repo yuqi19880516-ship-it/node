@@ -115,6 +115,67 @@ func (k Keeper) ApplyTaskRoleFault(ctx context.Context, fact types.TaskRoleFault
 	return result.State, nil
 }
 
+// ApplyPanelVerifierFault records a fault of a Verifier-panel member (a
+// missed-vote trigger or a vote that a re-audit overturned) and slashes the
+// stated share of its bond. It reports the amount the slash took, which the
+// caller needs to pay the re-audit opener's share. A repetition of a recorded
+// fault takes nothing again and reports zero.
+func (k Keeper) ApplyPanelVerifierFault(ctx context.Context, fact types.TaskRoleFaultFact) (types.RoleFaultState, uint64, error) {
+	if !types.IsAnchorPanelVerifierFault(fact.FaultType) || fact.Duty != shared.DutyVerifier ||
+		len(fact.SessionID) != 32 || len(fact.TaskID) != 32 || len(fact.EvidenceDigest) != 32 ||
+		uint64(fact.SlashBps) > types.ObjectiveForgerySlashDenom || fact.Height == 0 {
+		return types.RoleFaultState{}, 0, fmt.Errorf("panel Verifier fault fact is incomplete or invalid")
+	}
+	role, err := roleFromDuty(fact.Duty)
+	if err != nil {
+		return types.RoleFaultState{}, 0, err
+	}
+	result, err := k.applyRoleFaultAtomic(
+		ctx, fact.OperatorAddress, role, fact.FaultType,
+		hex.EncodeToString(fact.SessionID), hex.EncodeToString(fact.TaskID), hex.EncodeToString(fact.EvidenceDigest),
+		fact.ClassificationSource, fact.SlashBps, fact.Height, 0,
+	)
+	if err != nil {
+		return types.RoleFaultState{}, 0, err
+	}
+	if !result.Created {
+		return result.State, 0, nil
+	}
+	return result.State, result.Slash, nil
+}
+
+// PayTreasuryShare pays amount from the treasury to recipient, bounded by what
+// the treasury holds, and reports what was paid. It is the outflow of a share
+// of a slash that the treasury received in the same transaction.
+func (k Keeper) PayTreasuryShare(ctx context.Context, recipient string, amount uint64) (uint64, error) {
+	raw, _, err := k.requireCanonicalAddress("treasury share recipient", recipient)
+	if err != nil || amount == 0 {
+		return 0, err
+	}
+	treasury, err := k.getOrInitTreasuryState(ctx)
+	if err != nil {
+		return 0, err
+	}
+	balance, err := shared.ParseAmount(treasury.Balance)
+	if err != nil {
+		return 0, err
+	}
+	if amount > balance {
+		amount = balance
+	}
+	if amount == 0 {
+		return 0, nil
+	}
+	if err := k.sendModuleToAccount(ctx, types.TreasuryModuleName, sdk.AccAddress(raw), amount); err != nil {
+		return 0, err
+	}
+	treasury.Balance = shared.NewAmount(balance - amount)
+	if treasury.TreasuryVersion, err = checkedAdd(treasury.TreasuryVersion, 1); err != nil {
+		return 0, fmt.Errorf("treasury_version overflow")
+	}
+	return amount, k.Treasury.Set(ctx, treasury)
+}
+
 // ApplyWorkerObjectiveEvidence is the sole Task-to-Hub kernel for accepted
 // output equivocation. The active responsibility proves the retained Worker key
 // generation; attribution is fixed and cannot be selected by the caller.
@@ -253,6 +314,27 @@ func (k Keeper) applyRoleFault(ctx context.Context, roleAddress, role, faultType
 					return roleFaultApplyResult{}, err
 				}
 			}
+		}
+	} else if types.IsAnchorPanelVerifierFault(faultType) {
+		// A panel Verifier holds no task-liability reservation: it checks a
+		// proof and serves no model. Its fault takes a share of its bond as it
+		// stands now, through the same waterfall as every other slash.
+		if duty != shared.DutyVerifier || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(taskID) == "" {
+			return roleFaultApplyResult{}, fmt.Errorf("panel Verifier fault must name the Verifier duty and its task")
+		}
+		bond, bondErr := k.GetServiceBondState(ctx, roleAddress)
+		if bondErr != nil {
+			return roleFaultApplyResult{}, bondErr
+		}
+		requested := types.SlashByFraction(bond.ActiveBond, uint64(slashBps), types.ObjectiveForgerySlashDenom)
+		slashable = requested > 0
+		if slashable {
+			metadata := newRoleFaultSlashMetadata(prospective)
+			slash, err = k.applyServiceSlashInCache(ctx, ApplyServiceSlashRequest{
+				OperatorAddress: roleAddress, Duty: duty, TaskID: prospective.TaskId, Requested: requested, Height: height,
+				SummaryID: append([]byte(nil), metadata.SummaryID...), SourceKind: metadata.SourceKind,
+				SourceID: append([]byte(nil), metadata.SourceID...), EffectIndex: metadata.EffectIndex, Destination: metadata.Destination,
+			})
 		}
 	} else if strings.TrimSpace(sessionID) != "" && strings.TrimSpace(taskID) != "" {
 		canonicalTaskID, idErr := parseTaskLiabilityID(taskID)
@@ -842,6 +924,10 @@ func classifyRoleFaultType(faultType string) (shared.FaultKind, shared.FailureCl
 		return shared.FaultKind_FAULT_KIND_TIMEOUT, shared.FailureClassificationSource_FAILURE_CLASSIFICATION_SOURCE_DEADLINE, nil
 	case types.FaultTypeValueOutlier, types.FaultTypeAnchorReject, types.FaultTypeAnchorTimeout:
 		return shared.FaultKind_FAULT_KIND_INVALID_RESULT, shared.FailureClassificationSource_FAILURE_CLASSIFICATION_SOURCE_SETTLEMENT, nil
+	case types.FaultTypeAnchorVerifierMissed:
+		return shared.FaultKind_FAULT_KIND_ANCHOR_VERIFIER_MISSED, shared.FailureClassificationSource_FAILURE_CLASSIFICATION_SOURCE_DEADLINE, nil
+	case types.FaultTypeAnchorVerifierWrongVote:
+		return shared.FaultKind_FAULT_KIND_ANCHOR_VERIFIER_WRONG_VOTE, shared.FailureClassificationSource_FAILURE_CLASSIFICATION_SOURCE_SETTLEMENT, nil
 	case types.FaultTypeCommitRevealMismatch:
 		return shared.FaultKind_FAULT_KIND_EQUIVOCATION, shared.FailureClassificationSource_FAILURE_CLASSIFICATION_SOURCE_SETTLEMENT, nil
 	case types.FaultTypeObjectiveForgery:

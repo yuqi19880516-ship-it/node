@@ -255,7 +255,7 @@ func (k Keeper) closeAnchorPanelRound(
 		return err
 	}
 	if params, err := k.ParamsForTask(ctx, taskKey); err == nil {
-		if err := k.noteAnchorPanelMisses(ctx, *round, height, params); err != nil {
+		if err := k.noteAnchorPanelMisses(ctx, taskKey, *round, height, params); err != nil {
 			return err
 		}
 	}

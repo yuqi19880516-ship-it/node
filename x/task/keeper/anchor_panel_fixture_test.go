@@ -32,6 +32,13 @@ type panelHubState struct {
 	badSig     map[string]bool
 	// paused holds the dispatch pause reasons per operator.
 	paused map[string]uint32
+	// verifierFaults records the panel Verifier faults applied, in order;
+	// verifierSlash is what each slash takes; noBond makes the Hub refuse an
+	// operator's fault; treasuryPaid records the shares paid per recipient.
+	verifierFaults []hubtypes.TaskRoleFaultFact
+	verifierSlash  uint64
+	noBond         map[string]bool
+	treasuryPaid   map[string]uint64
 }
 
 // panelHubStub adds a populated candidate pool and audit-capable operators to
@@ -72,6 +79,19 @@ func (s panelHubStub) SetWorkerDispatchPause(_ context.Context, operator string,
 // tests run with a settlement period and no quota.
 func (panelHubStub) SettleWorkerQuota(context.Context, string, uint64, uint64, uint64, uint64) error {
 	return nil
+}
+
+func (s panelHubStub) ApplyPanelVerifierFault(_ context.Context, fact hubtypes.TaskRoleFaultFact) (hubtypes.RoleFaultState, uint64, error) {
+	if s.state.noBond[fact.OperatorAddress] {
+		return hubtypes.RoleFaultState{}, 0, context.Canceled
+	}
+	s.state.verifierFaults = append(s.state.verifierFaults, fact)
+	return stubAppliedRoleFault(fact), s.state.verifierSlash, nil
+}
+
+func (s panelHubStub) PayTreasuryShare(_ context.Context, recipient string, amount uint64) (uint64, error) {
+	s.state.treasuryPaid[recipient] += amount
+	return amount, nil
 }
 
 func (s panelHubStub) AcquirePendingStageDuty(_ context.Context, operator string) error {
@@ -211,6 +231,7 @@ func newAnchorPanelFixtureWithSchema(t *testing.T, bond uint64, candidates int, 
 		slots: map[uint32]string{0: base.worker}, notAudit: map[string]bool{}, stale: map[string]bool{}, lowBond: map[string]bool{},
 		waiting: map[string]bool{}, tombstoned: map[string]bool{}, score: map[string]uint64{}, duties: map[string]int{},
 		beaconRefs: map[uint64]int{}, noBeacon: map[int64]bool{}, badSig: map[string]bool{}, paused: map[string]uint32{},
+		noBond: map[string]bool{}, treasuryPaid: map[string]uint64{}, verifierSlash: 1_000,
 	}
 	f := &anchorPanelFixture{anchorOnlyFixture: base, hubState: state}
 	base.hub.pool.SlotCapacity = 16

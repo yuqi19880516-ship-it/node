@@ -218,6 +218,23 @@ func (k Keeper) prepareSettlementFaults(
 			inputs.AnchorWorkerFaultID = append([]byte(nil), applied.FaultId...)
 		}
 	}
+	if inputs.Anchor != nil && len(anchorOverturnedVoters(*inputs.Anchor)) != 0 {
+		// A re-audit overturned the published verdict: the members that voted
+		// for it are slashed with the task's settlement.
+		params, err := k.ParamsForTask(ctx, types.NewTaskKey(inputs.Core.TaskId))
+		if err != nil {
+			return inputs, err
+		}
+		for _, applied := range k.applyAnchorWrongVoteFaults(ctx, inputs, params, height) {
+			faults = append(faults, taskRoleFaultRecord{
+				faultID: append([]byte(nil), applied.FaultId...), operatorAddress: applied.OperatorAddress,
+				duty: applied.Duty, faultClass: applied.FaultClass,
+				classificationSource: applied.ClassificationSource,
+				evidenceDigest:       append([]byte(nil), applied.EvidenceDigest...),
+				jailDelta:            applied.JailDelta, status: applied.Status,
+			})
+		}
+	}
 	faultSummary, err := taskFaultSummaryHash(sdkChainID(ctx), inputs.Core.TaskId, faults)
 	if err != nil {
 		return inputs, err

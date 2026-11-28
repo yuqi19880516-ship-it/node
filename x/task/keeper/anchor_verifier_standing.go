@@ -2,11 +2,14 @@ package keeper
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	hubtypes "github.com/TrueOpen/node/x/hub/types"
 	shared "github.com/TrueOpen/node/x/shared/types"
 	"github.com/TrueOpen/node/x/task/types"
 )
@@ -26,8 +29,16 @@ import (
 //     reaches another multiple of anchor_verifier_miss_trigger_count the
 //     operator sits out one whole settlement period, starting at the next
 //     period boundary.
-//   - Wrong votes. A member whose PASS or REJECT is the opposite of the final
-//     verdict a panel decided is deactivated: it is drawn for no further panel.
+//   - Wrong votes. Only one case exists: a re-audit overturned the published
+//     verdict. The members of the earlier rounds that voted the overturned
+//     value are deactivated (drawn for no further panel) and, when the task
+//     settles, slashed anchor_verifier_wrong_vote_slash_bps of their bond; the
+//     account that paid for the re-audit receives anchor_reaudit_reward_bps
+//     of what each slash took. A vote on the minority side of a round that
+//     no re-audit overturned costs nothing.
+//
+// From the anchor_verifier_miss_slash_from_trigger-th suspension inside the
+// window, a suspension also slashes anchor_verifier_miss_slash_bps (no jail).
 //
 // A miss or a deactivation touches the Verifier alone. Nothing here is read as
 // a statement about the Worker.
@@ -127,7 +138,7 @@ func (k Keeper) noteAnchorPanelDrawn(ctx context.Context, taskKey types.TaskKey,
 // member that cast no vote is counted only when the round ran to its vote
 // deadline: a round decided early by the other members did not give it the
 // whole window.
-func (k Keeper) noteAnchorPanelMisses(ctx context.Context, round types.AnchorPanelRoundState, height uint64, params types.TaskParamsV1) error {
+func (k Keeper) noteAnchorPanelMisses(ctx context.Context, taskKey types.TaskKey, round types.AnchorPanelRoundState, height uint64, params types.TaskParamsV1) error {
 	v := params.Verification
 	if v.BatchSettlementPeriodBlocks == 0 || v.AnchorVerifierMissTriggerCount == 0 || v.AnchorVerifierMissWindowBlocks == 0 {
 		return nil
@@ -159,6 +170,9 @@ func (k Keeper) noteAnchorPanelMisses(ctx context.Context, round types.AnchorPan
 		if !listed && triggers > standing.MissTriggersInWindow {
 			// One whole period out, from the next period boundary.
 			standing.SuspendedUntilPeriod = period + 2
+			if v.AnchorVerifierMissSlashFromTrigger != 0 && triggers >= v.AnchorVerifierMissSlashFromTrigger && v.AnchorVerifierMissSlashBps != 0 {
+				k.applyAnchorVerifierMissFault(ctx, taskKey, round.PanelRound, member, period, v.AnchorVerifierMissSlashBps, height)
+			}
 		}
 		standing.MissTriggersInWindow = triggers
 		if standing.UpdatedHeight == 0 {
@@ -171,20 +185,123 @@ func (k Keeper) noteAnchorPanelMisses(ctx context.Context, round types.AnchorPan
 	return nil
 }
 
-// noteAnchorPanelWrongVotes deactivates the members whose vote is the opposite
-// of a final verdict that a panel decided. A verdict that comes from anything
-// else (a missed deadline, an expired late window, unavailable material, no
-// conclusion) makes nobody wrong. It is safe to repeat.
+// anchorOverturnedVoters lists the members whose vote a re-audit overturned:
+// the audit is final on a re-audit's decision and they voted the opposite in
+// an earlier round. Nothing else makes a vote wrong: not a minority vote in a
+// round that stood, not a verdict that comes from a missed deadline, an
+// expired late window, unavailable material or no conclusion.
+func anchorOverturnedVoters(state types.AnchorAuditState) []string {
+	if state.ResultHeight == 0 || !isAnchorDecision(state.TaskVerdict) ||
+		state.ResultSource != types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_REAUDIT {
+		return nil
+	}
+	return anchorPanelWrongVoters(state.PanelRounds, state.TaskVerdict)
+}
+
+// anchorVerifierFaultDigest frames the facts a panel Verifier's fault is
+// recorded on: the task, the panel round (zero for an overturned vote, which
+// is a fact of the whole audit), the operator and the period.
+func anchorVerifierFaultDigest(chainID, domain string, taskID []byte, panelRound uint32, operator string, period uint64) []byte {
+	h := sha256.New()
+	h.Write([]byte(domain))
+	h.Write([]byte(chainID))
+	h.Write(taskID)
+	var buf [12]byte
+	binary.BigEndian.PutUint32(buf[:4], panelRound)
+	binary.BigEndian.PutUint64(buf[4:], period)
+	h.Write(buf[:])
+	h.Write([]byte(operator))
+	return h.Sum(nil)
+}
+
+// applyAnchorVerifierMissFault slashes a Verifier whose missed periods reached
+// a slashing trigger. It runs where a round closes, so a slash the Hub cannot
+// apply (no bond left, an unreadable task) is logged and dropped: it must
+// never keep the round from closing.
+func (k Keeper) applyAnchorVerifierMissFault(ctx context.Context, taskKey types.TaskKey, panelRound uint32, member string, period uint64, bps uint32, height uint64) {
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
+	core, err := k.TaskCore.Get(ctx, taskKey)
+	if err != nil {
+		return
+	}
+	cacheCtx, write := sdkCtx.CacheContext()
+	_, _, err = k.hubKeeper.ApplyPanelVerifierFault(sdk.WrapSDKContext(cacheCtx), hubtypes.TaskRoleFaultFact{
+		SessionID: append([]byte(nil), core.SessionId...), TaskID: append([]byte(nil), core.TaskId...),
+		OperatorAddress: member, Duty: shared.DutyVerifier, FaultType: hubtypes.FaultTypeAnchorVerifierMissed,
+		ClassificationSource: shared.FailureClassificationSource_FAILURE_CLASSIFICATION_SOURCE_DEADLINE,
+		EvidenceDigest:       anchorVerifierFaultDigest(sdkCtx.ChainID(), "TRUEOPEN_ANCHOR_VERIFIER_MISSED_V1", core.TaskId, panelRound, member, period),
+		SlashBps:             bps, Height: height,
+	})
+	if err != nil {
+		sdkCtx.Logger().Error("missed-vote slash of a panel Verifier was not applied", "operator", member, "err", err)
+		return
+	}
+	write()
+}
+
+// applyAnchorWrongVoteFaults slashes, at the task's settlement, the members
+// whose vote a re-audit overturned, and pays the account that asked for the
+// re-audit its share of each slash. It returns the applied faults for the
+// task's fault summary. withheld leaves the slashes to the per-model brake.
+// A slash the Hub cannot apply is logged and dropped: a Verifier's missing
+// bond must never keep the task from settling.
+func (k Keeper) applyAnchorWrongVoteFaults(ctx context.Context, inputs settlementInputs, params types.TaskParamsV1, height uint64) []hubtypes.RoleFaultState {
+	v := params.Verification
+	if inputs.Anchor == nil || v.AnchorVerifierWrongVoteSlashBps == 0 {
+		return nil
+	}
+	var applied []hubtypes.RoleFaultState
+	for _, member := range anchorOverturnedVoters(*inputs.Anchor) {
+		fact := anchorWrongVoteFact(sdkChainID(ctx), inputs.Core.SessionId, inputs.Core.TaskId, member, v.AnchorVerifierWrongVoteSlashBps, height)
+		if inputs.AnchorSlashWithheld {
+			// The per-model brake withheld the rejection this slash derives
+			// from: the slash waits with it, or is dropped with it.
+			if err := k.withholdAnchorVerifierSlash(ctx, params, inputs.Core.ModelId, fact, height); err != nil {
+				sdk.UnwrapSDKContext(ctx).Logger().Error("wrong-vote slash of a panel Verifier could not be withheld", "operator", member, "err", err)
+			}
+			continue
+		}
+		if state, ok := k.applyOneAnchorWrongVoteFault(ctx, fact, inputs.Anchor.ReauditOpener, v.AnchorReauditRewardBps); ok {
+			applied = append(applied, state)
+		}
+	}
+	return applied
+}
+
+func anchorWrongVoteFact(chainID string, sessionID, taskID []byte, member string, bps uint32, height uint64) hubtypes.TaskRoleFaultFact {
+	return hubtypes.TaskRoleFaultFact{
+		SessionID: append([]byte(nil), sessionID...), TaskID: append([]byte(nil), taskID...),
+		OperatorAddress: member, Duty: shared.DutyVerifier, FaultType: hubtypes.FaultTypeAnchorVerifierWrongVote,
+		ClassificationSource: shared.FailureClassificationSource_FAILURE_CLASSIFICATION_SOURCE_SETTLEMENT,
+		EvidenceDigest:       anchorVerifierFaultDigest(chainID, "TRUEOPEN_ANCHOR_VERIFIER_WRONG_VOTE_V1", taskID, 0, member, 0),
+		SlashBps:             bps, Height: height,
+	}
+}
+
+// applyOneAnchorWrongVoteFault slashes one overturned voter and pays the
+// re-audit opener its share. It reports false when the Hub refused the slash.
+func (k Keeper) applyOneAnchorWrongVoteFault(ctx context.Context, fact hubtypes.TaskRoleFaultFact, opener string, rewardBps uint32) (hubtypes.RoleFaultState, bool) {
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
+	cacheCtx, write := sdkCtx.CacheContext()
+	cache := sdk.WrapSDKContext(cacheCtx)
+	state, taken, err := k.hubKeeper.ApplyPanelVerifierFault(cache, fact)
+	if err == nil && taken != 0 && opener != "" {
+		if reward, ok := mulDivFloorRound(taken, uint64(rewardBps), uint64(types.BasisPointsMaximum)); ok && reward != 0 {
+			_, err = k.hubKeeper.PayTreasuryShare(cache, opener, reward)
+		}
+	}
+	if err != nil {
+		sdkCtx.Logger().Error("wrong-vote slash of a panel Verifier was not applied", "operator", fact.OperatorAddress, "err", err)
+		return hubtypes.RoleFaultState{}, false
+	}
+	write()
+	return state, true
+}
+
+// noteAnchorPanelWrongVotes deactivates the members whose vote a re-audit
+// overturned. It is safe to repeat.
 func (k Keeper) noteAnchorPanelWrongVotes(ctx context.Context, taskKey types.TaskKey, state types.AnchorAuditState) error {
-	if state.ResultHeight == 0 || !isAnchorDecision(state.TaskVerdict) {
-		return nil
-	}
-	switch state.ResultSource {
-	case types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_VERIFIER_PANEL, types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_REAUDIT:
-	default:
-		return nil
-	}
-	wrong := anchorPanelWrongVoters(state.PanelRounds, state.TaskVerdict)
+	wrong := anchorOverturnedVoters(state)
 	if len(wrong) == 0 {
 		return nil
 	}

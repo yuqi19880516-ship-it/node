@@ -877,7 +877,18 @@ const (
 	// FaultTypeAnchorTimeout: the Worker never opened or never proved its sampled
 	// anchor audit by the deadline (ADR-0040 v6). A smaller slash, no jail.
 	FaultTypeAnchorTimeout = "anchor_timeout"
+	// FaultTypeAnchorVerifierMissed: a panel Verifier kept missing its votes
+	// past the slash trigger. A share of its bond, no jail.
+	FaultTypeAnchorVerifierMissed = "anchor_verifier_missed"
+	// FaultTypeAnchorVerifierWrongVote: a panel Verifier voted for a verdict
+	// that a re-audit overturned. A share of its bond, no jail.
+	FaultTypeAnchorVerifierWrongVote = "anchor_verifier_wrong_vote"
 )
+
+// IsAnchorPanelVerifierFault reports a fault type of a Verifier-panel member.
+func IsAnchorPanelVerifierFault(faultType string) bool {
+	return faultType == FaultTypeAnchorVerifierMissed || faultType == FaultTypeAnchorVerifierWrongVote
+}
 
 const (
 	JailStatusNone       = ""

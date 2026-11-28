@@ -749,6 +749,11 @@ func validateVerificationParams(p VerificationParamsV1) error {
 	return validateAnchorTwoStepParams(p)
 }
 
+// RecommendedLogprobSlashBps is the recommended value of
+// logprob_reject_slash_bps and logprob_verifier_wrong_vote_slash_bps. Both
+// default to zero, which keeps the challenge fault share.
+const RecommendedLogprobSlashBps = uint32(500)
+
 const (
 	// AnchorAuditModePanel is the audit mode in which a Verifier panel decides
 	// an anchor audit. Modes 0 and 1 are the consensus validators' vote.
@@ -764,6 +769,9 @@ const (
 func (p VerificationParamsV1) validateAnchorPanel() error {
 	if p.AnchorAuditMode > AnchorAuditModePanel {
 		return fmt.Errorf("verification.anchor_audit_mode must be <= %d", AnchorAuditModePanel)
+	}
+	if p.LogprobRejectSlashBps > BasisPointsMaximum || p.LogprobVerifierWrongVoteSlashBps > BasisPointsMaximum {
+		return fmt.Errorf("verification logprob slash basis points must be <= %d", BasisPointsMaximum)
 	}
 	if p.AnchorReauditRewardBps > BasisPointsMaximum || p.AnchorVerifierWrongVoteSlashBps > BasisPointsMaximum ||
 		p.AnchorVerifierMissSlashBps > BasisPointsMaximum {

@@ -277,6 +277,13 @@ func (app *App) ensureRoleFaultEvidenceScope(ctx context.Context) error {
 			// keeps this check from misreading one the day it lands.
 			continue
 		}
+		if fault.FaultClass == shared.FaultKind_FAULT_KIND_ANCHOR_VERIFIER_MISSED ||
+			fault.FaultClass == shared.FaultKind_FAULT_KIND_ANCHOR_VERIFIER_WRONG_VOTE {
+			// A panel Verifier's fault is recorded on the panel's own facts
+			// (the task, the round, the vote), never on the classification of
+			// a verification round: there is no class row to compare with.
+			continue
+		}
 		taskKey := tasktypes.TaskKey(fault.TaskId)
 		classes, err := app.TaskKeeper.TaskFailureClass.Iterate(ctx,
 			collections.NewPrefixedPairRange[tasktypes.Hash32Key, uint32](taskKey))
