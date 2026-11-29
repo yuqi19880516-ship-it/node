@@ -359,3 +359,59 @@ func TestRefusedDivergenceEffectDoesNotBlockSettlement(t *testing.T) {
 	require.Equal(t, challengeBalance, ledger.balances[challengeOpener()], "one slash covers the slot fees")
 	require.Zero(t, ledger.balances[shared.TaskChallengeEffectModuleName])
 }
+
+// Rows that are gone on the challenge path never stop the sweep or the
+// settlement and never reach an honest Worker. The selection row of the
+// challenge round disappears before the draw: the round ends without members
+// and the published PASS stands. The commit rows of a diverged challenge
+// disappear before the settlement, and with them the reservations of the
+// overturned members: the task settles on the challenge verdict, the Worker is
+// paid, and no member that revealed is faulted.
+func TestPrunedRowsOnTheChallengePathFaultNobodyWrongly(t *testing.T) {
+	f, ledger := newChallengeFixture(t, 9)
+	f.publish(t, votePass)
+	f.openChallenge(t, challengeOpener())
+	require.NoError(t, f.keeper.dropAnchorPanelSelection(f.ctx, f.taskKey))
+	due := f.dueHeight(t)
+	require.NotPanics(t, func() { f.sweep(t, due) })
+	f.sweep(t, f.reload(t).PublicationEndHeight+panelVoteWindow+1)
+	audit := f.reload(t)
+	require.Equal(t, votePass, audit.TaskVerdict, "the published verdict stands")
+	settlement, err := f.settleNow(t, audit.FinalHeight+1)
+	require.NoError(t, err)
+	f.requireAuditedPaid(t, settlement)
+	require.Empty(t, *f.faults)
+	require.Empty(t, f.verifierFaultsOf(hubtypes.FaultTypeRoundDivergence))
+	require.Empty(t, f.verifierFaultsOf(hubtypes.FaultTypeCommitNoResult))
+	require.Equal(t, []string{audit.PanelRounds[0].Members[2]}, f.verifierFaultsOf(hubtypes.FaultTypeVerifierMiss),
+		"only the member of the first round that sent nothing")
+	requireLedgerClosed(t, ledger)
+
+	g, _ := newChallengeFixture(t, 9)
+	published := g.publish(t, voteReject)
+	first := published.PanelRounds[0]
+	g.openChallenge(t, challengeOpener())
+	challenge := g.assign(t)
+	g.castVotes(t, challenge, challenge.AssignmentHeight+1, votePass, votePass, votePass)
+	audit = g.reload(t)
+	require.Equal(t, votePass, audit.TaskVerdict)
+	for _, round := range audit.PanelRounds {
+		for _, member := range round.Members {
+			key, err := types.DeriveCommitKey(sdkChainID(g.ctx), g.taskID, round.PanelRound, member)
+			require.NoError(t, err)
+			require.NoError(t, g.keeper.CommitState.Remove(g.ctx, types.NewCommitKey(key[:])))
+		}
+	}
+	for _, member := range first.Members {
+		delete(g.hubState.reservations, member)
+	}
+	settlement, err = g.settleNow(t, audit.FinalHeight+1)
+	require.NoError(t, err)
+	g.requireAuditedPaid(t, settlement)
+	require.Empty(t, *g.faults, "the Worker is not faulted")
+	require.Empty(t, g.verifierFaultsOf(hubtypes.FaultTypeRoundDivergence), "no reservation, no divergence effect")
+	require.Empty(t, g.verifierFaultsOf(hubtypes.FaultTypeCommitNoResult))
+	for _, fault := range g.hubState.verifierFaults {
+		require.NotContains(t, challenge.Members, fault.OperatorAddress, "a member that revealed is never faulted")
+	}
+}

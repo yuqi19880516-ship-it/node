@@ -1,7 +1,10 @@
 package keeper
 
 import (
+	"context"
 	"testing"
+
+	corestore "cosmossdk.io/core/store"
 
 	"github.com/stretchr/testify/require"
 
@@ -263,5 +266,61 @@ func TestUnappliablePanelFaultDoesNotBlockSettlement(t *testing.T) {
 	f.hubState.faultRefused = map[string]bool{round.Members[2]: true}
 	settlement := f.settlePublished(t)
 	f.requireAuditedPaid(t, settlement)
+	require.Empty(t, f.hubState.verifierFaults)
+}
+
+// storeReserveHub records every reservation in the store reached through the
+// context it is called with, as the Hub does, and refuses the call numbered
+// refuseAt.
+type storeReserveHub struct {
+	panelHubStub
+	store    corestore.KVStoreService
+	calls    *int
+	refuseAt int
+}
+
+func storeReserveKey(operator string) []byte { return []byte("panel-test/reserve/" + operator) }
+
+func (s storeReserveHub) ReserveTaskLiabilityFromFrozenFact(ctx context.Context, request hubtypes.FrozenFactLiabilityRequest) (hubtypes.TaskLiabilityReservationState, error) {
+	*s.calls++
+	if *s.calls == s.refuseAt {
+		return hubtypes.TaskLiabilityReservationState{}, context.Canceled
+	}
+	if err := s.store.OpenKVStore(ctx).Set(storeReserveKey(request.OperatorAddress), []byte{1}); err != nil {
+		return hubtypes.TaskLiabilityReservationState{}, err
+	}
+	return hubtypes.TaskLiabilityReservationState{Status: hubtypes.TaskLiabilityStatusReserved}, nil
+}
+
+// The Hub takes the reservation of two drawn members and refuses the third:
+// none is kept. The round is not formed, the audit ends without a verdict and
+// the task is refunded.
+func TestPanelReservationIsAllOrNone(t *testing.T) {
+	f := newAnchorPanelFixture(t, 4_000, 6)
+	calls := 0
+	f.keeper.hubKeeper = storeReserveHub{
+		panelHubStub: f.keeper.hubKeeper.(panelHubStub), store: f.keeper.storeService, calls: &calls, refuseAt: 3,
+	}
+	selection := f.selection(t)
+	f.sweep(t, selection.Window.WindowRandomnessHeight)
+	selection = f.selection(t)
+	_, err := f.server.SubmitVerifierHandraises(f.at(int64(selection.Window.HandraiseCloseHeight)), &types.MsgSubmitVerifierHandraises{
+		TaskId: f.taskID, Handraises: f.handraises(t, selection), SubmitterAddress: f.builders[0],
+	})
+	require.NoError(t, err)
+	f.sweep(t, selection.Window.SelectionRandomnessHeight)
+	require.Equal(t, 3, calls, "two reservations were taken before the refusal")
+	audit := f.reload(t)
+	require.Equal(t, noVerdict, audit.TaskVerdict)
+	require.Empty(t, audit.PanelRounds[0].Members)
+	store := f.keeper.storeService.OpenKVStore(f.at(int64(audit.ResultHeight + 1)))
+	for _, candidate := range f.candidates {
+		kept, err := store.Has(storeReserveKey(candidate))
+		require.NoError(t, err)
+		require.False(t, kept, "a reservation of a round that was not formed is not kept")
+	}
+	settlement, err := f.settleNow(t, audit.ResultHeight+1)
+	require.NoError(t, err)
+	f.requireUnverifiedRefunded(t, settlement)
 	require.Empty(t, f.hubState.verifierFaults)
 }
