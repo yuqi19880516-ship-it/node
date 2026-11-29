@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strconv"
 
-	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	hubtypes "github.com/TrueOpen/node/x/hub/types"
@@ -157,9 +156,6 @@ func (k Keeper) retireAnchorPanelWork(ctx context.Context, taskKey types.TaskKey
 	if err := k.retireAnchorLateWork(ctx, taskKey, state); err != nil {
 		return err
 	}
-	if err := k.noteAnchorPanelWrongVotes(ctx, taskKey, state); err != nil {
-		return err
-	}
 	return k.AnchorUnderReviewIndex.Remove(ctx, taskKey)
 }
 
@@ -240,11 +236,6 @@ func (k Keeper) closeAnchorPanelRound(
 	if err := k.setAnchorPanelMemberIndex(ctx, taskKey, round.Members, false); err != nil {
 		return err
 	}
-	if params, err := k.ParamsForTask(ctx, taskKey); err == nil {
-		if err := k.noteAnchorPanelMisses(ctx, taskKey, *round, height, params); err != nil {
-			return err
-		}
-	}
 	if err := emitTypedEvent(ctx, &types.EventAnchorPanelRoundClosed{
 		TaskId: append([]byte(nil), audit.TaskId...), PanelRound: round.PanelRound, Result: result,
 		VoteCount: uint32(len(round.Votes)),
@@ -284,7 +275,13 @@ func (k Keeper) closeAnchorPanelRound(
 			types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_VERIFIER_PANEL,
 			"the panel round ended without a decision", height)
 	case anchorPanelStepWorkerTimeout:
+		closed := *round
 		if handled, err := k.recordAnchorWorkerTimeout(ctx, taskKey, audit, reason, height); err != nil || handled {
+			if err == nil {
+				// The round of a late submission may follow: the members
+				// that revealed have done their duty on this task.
+				k.releaseAnchorPanelRevealed(ctx, audit.TaskId, closed, height)
+			}
 			return err
 		}
 		// Without a late window the material the members could not obtain
@@ -295,19 +292,14 @@ func (k Keeper) closeAnchorPanelRound(
 			"panel members could not obtain the recorded material", height)
 	case anchorPanelStepReauditDone:
 		final, overturned, source := anchorReauditOutcome(audit.ProvisionalVerdict, result)
-		if overturned || len(round.Members) == 0 {
-			// The opener was right, or no panel could be formed for the re-audit:
-			// either way its fee goes back.
-			if err := k.refundAnchorReauditFee(ctx, *audit); err != nil {
-				return err
-			}
-			audit.ReauditFee = "0"
+		if err := k.resolveAnchorChallengeFunding(ctx, taskKey, audit, *round, height); err != nil {
+			return err
 		}
-		reasonText := "re-audit confirmed the published verdict"
+		reasonText := "the challenge round confirmed the published verdict"
 		if overturned {
-			reasonText = "re-audit reached the opposite decision"
+			reasonText = "the challenge round reached the opposite decision"
 		} else if !isAnchorDecision(result) {
-			reasonText = "re-audit ended without a decision; the published verdict stands"
+			reasonText = "the challenge round ended without a decision; the published verdict stands"
 		}
 		return k.finalizeAnchorPanelAudit(ctx, taskKey, audit, final, source, reasonText, height)
 	}
@@ -334,26 +326,6 @@ func (k Keeper) finalizeAnchorPanelAudit(
 		return err
 	}
 	return emitAnchorVerdictEvent(ctx, *audit)
-}
-
-func (k Keeper) refundAnchorReauditFee(ctx context.Context, audit types.AnchorAuditState) error {
-	if audit.ReauditFee == "" || audit.ReauditOpener == "" {
-		return nil
-	}
-	fee, err := strconv.ParseUint(audit.ReauditFee, 10, 64)
-	if err != nil || fee == 0 {
-		return nil
-	}
-	opener, _, err := k.canonicalAddress("reaudit_opener", audit.ReauditOpener)
-	if err != nil {
-		return nil
-	}
-	denom := k.hubKeeper.GetHubParams(sdk.UnwrapSDKContext(ctx)).BusinessDenom
-	if denom == "" {
-		return fmt.Errorf("business denomination is unavailable")
-	}
-	coins := sdk.NewCoins(sdk.NewCoin(denom, sdkmath.NewIntFromUint64(fee)))
-	return k.bankKeeper.SendCoinsFromModuleToAccount(ctx, shared.TaskChallengeEffectModuleName, sdk.AccAddress(opener), coins)
 }
 
 // advanceAnchorPanel moves one task's panel audit as far as it can go at
@@ -405,7 +377,7 @@ func (k Keeper) advanceAnchorPanel(ctx context.Context, taskKey types.TaskKey, h
 			err = k.setAnchorPanelDue(ctx, taskKey, window.SelectionRandomnessHeight)
 			break
 		}
-		members, selectedHash, beaconFound, drawn := k.drawAnchorPanel(ctx, selection, params, height)
+		members, selectedHash, beaconFound, drawn := k.drawAnchorPanel(ctx, selection, params, k.anchorPanelRoundSize(ctx, audit, params), height)
 		switch {
 		case !beaconFound && height < window.AssignmentDeadlineHeight:
 			err = k.setAnchorPanelDue(ctx, taskKey, height+1)
@@ -414,6 +386,12 @@ func (k Keeper) advanceAnchorPanel(ctx context.Context, taskKey types.TaskKey, h
 		default:
 			deadline, overflow := checkedHeightAdd(height, params.Verification.AnchorPanelVoteWindowBlocks)
 			if overflow {
+				err = k.closeAnchorPanelRound(ctx, taskKey, &audit, noConclusion, height)
+				break
+			}
+			if k.reserveAnchorPanelLiabilities(ctx, taskKey, selection, members, height) != nil {
+				// A drawn member cannot take the Verifier liability: the
+				// round cannot be formed.
 				err = k.closeAnchorPanelRound(ctx, taskKey, &audit, noConclusion, height)
 				break
 			}
@@ -436,19 +414,11 @@ func (k Keeper) advanceAnchorPanel(ctx context.Context, taskKey types.TaskKey, h
 			}); err != nil {
 				break
 			}
-			err = k.setAnchorPanelDue(ctx, taskKey, deadline+1)
+			// The next visit is the block after the commit deadline.
+			err = k.setAnchorPanelDue(ctx, taskKey, deadline-anchorPanelRevealWindow(params)+1)
 		}
 	case open:
-		round := audit.PanelRounds[index]
-		threshold := uint32(0)
-		if params, paramsErr := k.ParamsForTask(ctx, taskKey); paramsErr == nil {
-			threshold = params.Verification.AnchorPanelThreshold
-		}
-		if result := anchorPanelRoundResult(round, threshold, height); result != types.AnchorVerdictV1_ANCHOR_VERDICT_V1_UNSPECIFIED {
-			err = k.closeAnchorPanelRound(ctx, taskKey, &audit, result, height)
-		} else {
-			err = k.setAnchorPanelDue(ctx, taskKey, round.VoteDeadlineHeight+1)
-		}
+		err = k.advanceAnchorPanelRound(ctx, taskKey, &audit, index, height)
 	case audit.LateState == lateStateAwaiting:
 		err = k.expireAnchorLate(ctx, taskKey, &audit, height)
 	case len(audit.PanelRounds) == 0:

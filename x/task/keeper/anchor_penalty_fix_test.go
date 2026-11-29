@@ -9,50 +9,6 @@ import (
 	"github.com/TrueOpen/node/x/task/types"
 )
 
-func (f *anchorPanelFixture) deactivate(t *testing.T, operator string) {
-	t.Helper()
-	standing, raw, err := f.keeper.verifierStanding(f.ctx, operator)
-	require.NoError(t, err)
-	standing.Deactivated = true
-	require.NoError(t, f.keeper.VerifierAuditStanding.Set(f.ctx, raw, standing))
-}
-
-// A deactivated operator is out of every later panel: it is not put into a
-// candidate window, and one deactivated after the window was built has its
-// hand-raise dropped and is not drawn. Nothing re-activates it.
-func TestDeactivatedVerifierEntersNoWindowAndIsNotDrawn(t *testing.T) {
-	f := newTunedAnchorPanelFixture(t, 4_000, 7, standingParams)
-	early, later := f.candidates[0], f.candidates[1]
-	f.deactivate(t, early)
-	gated, err := f.keeper.AuditCapabilityDeactivated(f.ctx, early)
-	require.NoError(t, err)
-	require.True(t, gated)
-	gated, err = f.keeper.AuditCapabilityDeactivated(f.ctx, later)
-	require.NoError(t, err)
-	require.False(t, gated)
-
-	f.openAndProveSampled(t, f.audit)
-	f.reload(t)
-	selection := f.selection(t)
-	require.Equal(t, uint32(6), selection.Window.EligibleCount, "six of the seven operators are eligible")
-	f.sweep(t, selection.Window.WindowRandomnessHeight)
-	selection = f.selection(t)
-	for _, member := range selection.Members {
-		require.NotEqual(t, early, member.OperatorAddress, "a deactivated operator is in no candidate window")
-	}
-
-	f.deactivate(t, later)
-	_, err = f.server.SubmitVerifierHandraises(f.at(int64(selection.Window.HandraiseCloseHeight)), &types.MsgSubmitVerifierHandraises{
-		TaskId: f.taskID, Handraises: f.handraises(t, selection), SubmitterAddress: f.builders[0],
-	})
-	require.NoError(t, err)
-	f.sweep(t, selection.Window.SelectionRandomnessHeight)
-	round := f.round(t)
-	require.Len(t, round.Members, 3)
-	require.NotContains(t, round.Members, early)
-	require.NotContains(t, round.Members, later, "a hand-raise of an operator deactivated meanwhile is dropped")
-}
-
 // newPricedStandingFixture is the standing fixture with a task price large
 // enough for seat fees, as a batch fixture so that credits can be read.
 func newPricedStandingFixture(t *testing.T, candidates int) *batchFixture {

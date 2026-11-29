@@ -34,102 +34,6 @@ func (b panelRecordingBank) SendCoinsFromModuleToAccount(_ context.Context, modu
 	return nil
 }
 
-// The re-audit fee is taken from the opener when it asks and returned only
-// when the re-audit overturns the published verdict.
-func TestReauditFeeIsEscrowedAndReturnedOnlyOnOverturn(t *testing.T) {
-	for _, overturn := range []bool{true, false} {
-		f := newAnchorPanelFixture(t, 4_000, 9)
-		log := &[]panelBankTransfer{}
-		f.keeper.bankKeeper = panelRecordingBank{BankKeeper: f.keeper.bankKeeper, log: log}
-		f.server = msgServer{k: f.keeper}
-		audit := f.publish(t, voteReject)
-		opener := sdk.AccAddress(bytes.Repeat([]byte{0xd1}, 20)).String()
-		_, err := f.server.RequestAnchorReaudit(f.at(int64(audit.ProvisionalHeight+1)), f.reauditMsg(opener, 100))
-		require.NoError(t, err)
-		require.Equal(t, []panelBankTransfer{{from: opener, to: shared.TaskChallengeEffectModuleName, amount: 2}}, *log)
-		reaudit := f.assign(t)
-		verdict := voteReject
-		if overturn {
-			verdict = votePass
-		}
-		f.castVotes(t, reaudit, reaudit.AssignmentHeight+1, verdict, verdict)
-		if overturn {
-			require.Equal(t, panelBankTransfer{from: shared.TaskChallengeEffectModuleName, to: opener, amount: 2}, (*log)[1])
-			require.Len(t, *log, 2)
-		} else {
-			require.Len(t, *log, 1)
-		}
-	}
-}
-
-// A vote is taken only from a member of the round, signed by its service, on
-// the opening and proof the chain recorded, while the round is open, and once.
-func TestPanelVoteRules(t *testing.T) {
-	f := newAnchorPanelFixture(t, 4_000, 6)
-	round := f.assign(t)
-	at := round.AssignmentHeight + 1
-	member := round.Members[0]
-	cast := func(height uint64, mutate func(*types.MsgSubmitAnchorPanelVote)) (*types.MsgSubmitAnchorPanelVoteResponse, error) {
-		msg := f.voteMsg(round, member, votePass)
-		mutate(msg)
-		return f.server.SubmitAnchorPanelVote(f.at(int64(height)), msg)
-	}
-	outsider := ""
-	for _, candidate := range f.candidates {
-		if !anchorPanelMember(round, candidate) {
-			outsider = candidate
-		}
-	}
-	for name, test := range map[string]struct {
-		mutate func(*types.MsgSubmitAnchorPanelVote)
-		want   string
-	}{
-		"not a member": {func(m *types.MsgSubmitAnchorPanelVote) {
-			m.VerifierOperatorAddress, m.SubmitterAddress = outsider, outsider
-		}, "not a member"},
-		"the Worker": {func(m *types.MsgSubmitAnchorPanelVote) {
-			m.VerifierOperatorAddress, m.SubmitterAddress = f.worker, f.worker
-		}, "not a member"},
-		"not its service":     {func(m *types.MsgSubmitAnchorPanelVote) { m.SubmitterAddress = f.builders[0] }, "current service"},
-		"another proof":       {func(m *types.MsgSubmitAnchorPanelVote) { m.ProofHash = bytes32(0xee) }, "different opening or proof"},
-		"another opening":     {func(m *types.MsgSubmitAnchorPanelVote) { m.OpeningHash = bytes32(0xee) }, "different opening or proof"},
-		"another round":       {func(m *types.MsgSubmitAnchorPanelVote) { m.PanelRound = 9 }, "no panel round"},
-		"missing positions":   {func(m *types.MsgSubmitAnchorPanelVote) { m.Verdicts = m.Verdicts[:1] }, "exactly the"},
-		"verdict mismatch":    {func(m *types.MsgSubmitAnchorPanelVote) { m.Verdict = voteReject }, "at least one rejected position"},
-		"no-verdict vote":     {func(m *types.MsgSubmitAnchorPanelVote) { m.Verdict = noVerdict }, "PASS, REJECT or UNAVAILABLE"},
-		"unavailable + rows":  {func(m *types.MsgSubmitAnchorPanelVote) { m.Verdict = voteUnavailable }, "carries no position verdicts"},
-		"bad operator string": {func(m *types.MsgSubmitAnchorPanelVote) { m.VerifierOperatorAddress = "x" }, "verifier_operator_address"},
-	} {
-		_, err := cast(at, test.mutate)
-		require.ErrorContains(t, err, test.want, name)
-	}
-	_, err := cast(round.AssignmentHeight-1, func(*types.MsgSubmitAnchorPanelVote) {})
-	require.ErrorContains(t, err, "not assigned yet")
-	_, err = cast(round.VoteDeadlineHeight+1, func(*types.MsgSubmitAnchorPanelVote) {})
-	require.ErrorContains(t, err, "vote deadline")
-	require.Empty(t, f.round(t).Votes, "a refused vote writes nothing")
-
-	response, err := cast(round.VoteDeadlineHeight, func(*types.MsgSubmitAnchorPanelVote) {})
-	require.NoError(t, err, "the deadline height itself is open")
-	require.Equal(t, shared.MutationStatusV1_MUTATION_STATUS_V1_APPLIED, response.Status)
-	response, err = cast(round.VoteDeadlineHeight, func(*types.MsgSubmitAnchorPanelVote) {})
-	require.NoError(t, err)
-	require.Equal(t, shared.MutationStatusV1_MUTATION_STATUS_V1_NOOP, response.Status, "the same vote again changes nothing")
-	_, err = f.server.SubmitAnchorPanelVote(f.at(int64(round.VoteDeadlineHeight)), f.voteMsg(round, member, voteUnavailable))
-	require.ErrorContains(t, err, "cannot be changed")
-	require.Len(t, f.round(t).Votes, 1)
-
-	// After the round closed, a member's own vote is still answered, a new one refused.
-	f.castVotes(t, types.AnchorPanelRoundState{PanelRound: round.PanelRound, Members: round.Members[1:]}, round.VoteDeadlineHeight, votePass)
-	require.NotZero(t, f.round(t).ClosedHeight)
-	response, err = cast(round.VoteDeadlineHeight, func(*types.MsgSubmitAnchorPanelVote) {})
-	require.NoError(t, err)
-	require.True(t, response.RoundClosed)
-	require.Equal(t, shared.MutationStatusV1_MUTATION_STATUS_V1_NOOP, response.Status)
-	_, err = f.server.SubmitAnchorPanelVote(f.at(int64(round.VoteDeadlineHeight)), f.voteMsg(round, round.Members[2], votePass))
-	require.ErrorContains(t, err, "is closed")
-}
-
 // A panel audit takes no validator vote, and an audit under the validator
 // vote takes no panel vote.
 func TestPanelAndValidatorVotesDoNotMix(t *testing.T) {
@@ -141,15 +45,19 @@ func TestPanelAndValidatorVotesDoNotMix(t *testing.T) {
 	legacy.submitReceipt(t)
 	state := legacy.sampleRound(t)
 	legacy.openAndProveSampled(t, state)
-	_, err = legacy.server.SubmitAnchorPanelVote(legacy.at(int64(state.SampleHeight+3)), &types.MsgSubmitAnchorPanelVote{
-		TaskId: legacy.taskID, PanelRound: 2, OpeningHash: bytes32(0x0c), ProofHash: bytes32(0x0d), Verdict: voteUnavailable,
-		VerifierOperatorAddress: legacy.operators[1], SubmitterAddress: legacy.operators[1],
+	_, err = legacy.server.SubmitVerifyCommit(legacy.at(int64(state.SampleHeight+3)), &types.MsgSubmitVerifyCommit{
+		Commit: types.VerifyCommitV1{
+			SchemaVersion: 1, ChainId: sdkChainID(legacy.ctx), TaskId: legacy.taskID, VerifyRound: 2,
+			VerifierOperatorAddress: legacy.operators[1], ServiceAuthorizationNonce: 7, CommitHash: bytes32(0x0c),
+			ExpiryHeight: 1 << 40, ServiceSignature: bytes.Repeat([]byte{9}, 64),
+		},
+		SubmitterAddress: legacy.operators[1],
 	})
-	require.ErrorContains(t, err, "not decided by a Verifier panel")
-	_, err = legacy.server.RequestAnchorReaudit(legacy.at(int64(state.SampleHeight+3)), &types.MsgRequestAnchorReaudit{
-		TaskId: legacy.taskID, OpenerAddress: legacy.operators[1], MaxFee: shared.NewAmount(10),
+	require.Error(t, err, "an audit under the validator vote has no panel round to commit to")
+	_, err = legacy.server.OpenChallengeRound(legacy.at(int64(state.SampleHeight+3)), &types.MsgOpenChallengeRound{
+		TaskId: legacy.taskID, OpenerAddress: legacy.operators[1], MaxTotalDebit: shared.NewAmount(10),
 	})
-	require.ErrorContains(t, err, "not decided by a Verifier panel")
+	require.ErrorContains(t, err, anchorOnlyNoChallengeReason, "an audit under the validator vote has no round to challenge")
 }
 
 // Under modes 0 and 1 nothing of the panel audit exists: the audit row, its
@@ -588,11 +496,15 @@ func TestAuditInFlightAtTheSwitchStaysOnTheValidatorVote(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, has)
 	voteAt := state.SampleHeight + 3
-	_, err = f.server.SubmitAnchorPanelVote(f.at(int64(voteAt)), &types.MsgSubmitAnchorPanelVote{
-		TaskId: f.taskID, PanelRound: 2, OpeningHash: got.OpeningHash, ProofHash: got.WorkerProofHash, Verdict: voteUnavailable,
-		VerifierOperatorAddress: f.operators[1], SubmitterAddress: f.operators[1],
+	_, err = f.server.SubmitVerifyCommit(f.at(int64(voteAt)), &types.MsgSubmitVerifyCommit{
+		Commit: types.VerifyCommitV1{
+			SchemaVersion: 1, ChainId: sdkChainID(f.ctx), TaskId: f.taskID, VerifyRound: 2,
+			VerifierOperatorAddress: f.operators[1], ServiceAuthorizationNonce: 7, CommitHash: got.OpeningHash,
+			ExpiryHeight: 1 << 40, ServiceSignature: bytes.Repeat([]byte{9}, 64),
+		},
+		SubmitterAddress: f.operators[1],
 	})
-	require.ErrorContains(t, err, "not decided by a Verifier panel")
+	require.Error(t, err, "an audit sampled before the switch has no panel round to commit to")
 	visited, err := f.keeper.processAnchorPanelDue(f.at(int64(state.VerdictDeadlineHeight)), state.VerdictDeadlineHeight, 10)
 	require.NoError(t, err)
 	require.Zero(t, visited)

@@ -673,6 +673,7 @@ var domainVectorCoverageAllowlistV1 = map[string]string{
 	shared.DomainBuilderSetV1:             "the release carries only the superseded term-based vector; the current six-field producer is tested independently",
 	shared.DomainConfirmBridgeCutoverV1:   "Wire bridge action vectors missing",
 	shared.DomainOrderOpeningV2:           "no released H_FIELDS_V1 order-opening vector",
+	shared.DomainProofVerdictResultV1:     "the Wire release carries no vector for it; the fixed vector is TestProofVerdictResultDigest in x/task/types",
 	shared.DomainReplaceBuilderSetV1:      "no released BuilderSet replacement action vector",
 	shared.DomainRotateBridgeSignerV1:     "Wire bridge action vectors missing",
 	shared.DomainSetBridgeFreezeV1:        "Wire bridge action vectors missing",

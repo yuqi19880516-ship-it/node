@@ -231,6 +231,7 @@ func (k Keeper) reserveTaskLiabilityFromFrozenFact(
 	frozenCapabilityVersion, err := k.validateTaskLiabilityCapability(
 		ctx, operator, req.Duty, req.ModelID, req.ProfileVersion,
 		req.CapabilityVersionSnapshot, req.SupportVersionSnapshot, currentEpoch, effectiveBond, bond.Status,
+		req.AuditPanel,
 	)
 	if err != nil {
 		return types.TaskLiabilityReservationState{}, err
@@ -301,6 +302,7 @@ func (k Keeper) validateTaskLiabilityCapability(
 	profileVersion uint32,
 	expectedCapabilityVersion, expectedSupportVersion, currentEpoch, effectiveBond uint64,
 	bondStatus types.ServiceBondStatus,
+	auditPanel bool,
 ) (uint64, error) {
 	model, err := k.GetModel(ctx, modelID)
 	if err != nil || (model.Status != types.ModelStatusRegistered && model.Status != types.ModelStatusActive) {
@@ -334,7 +336,11 @@ func (k Keeper) validateTaskLiabilityCapability(
 	if duty == shared.DutyWorker && !capability.InferenceCapability {
 		return 0, fmt.Errorf("worker liability requires inference capability")
 	}
-	if duty == shared.DutyVerifier && !capability.VerificationCapability {
+	if auditPanel {
+		if duty != shared.DutyVerifier || !capability.AuditCapability {
+			return 0, fmt.Errorf("panel member liability requires audit capability")
+		}
+	} else if duty == shared.DutyVerifier && !capability.VerificationCapability {
 		return 0, fmt.Errorf("verifier liability requires verification capability")
 	}
 	if err := support.Validate(); err != nil {
@@ -476,6 +482,39 @@ func (k Keeper) ReleaseTaskLiabilities(ctx context.Context, sessionID, taskID st
 		if _, err := k.closeTaskLiabilityReservationInCache(cache, taskKey, key.K3(), shared.Duty(key.K2()), types.TaskLiabilityStatusReleased, 0, height, nil); err != nil {
 			return err
 		}
+	}
+	write()
+	return nil
+}
+
+// ReleaseTaskLiability releases one operator's reservation for a task ahead of
+// the task's settlement, through the same single-row close as
+// ReleaseTaskLiabilities. A reservation that does not exist or is already
+// released is left as it is.
+func (k Keeper) ReleaseTaskLiability(ctx context.Context, taskID []byte, duty shared.Duty, operatorAddress string, height uint64) error {
+	if len(taskID) != shared.Hash32KeySize || height == 0 {
+		return fmt.Errorf("task_id must be a Hash32 and the release height positive")
+	}
+	_, operator, err := k.requireCanonicalAddress("operator_address", operatorAddress)
+	if err != nil {
+		return err
+	}
+	taskKey := append(shared.Hash32Key(nil), taskID...)
+	row, err := k.ReadTaskLiabilityValue(ctx, types.NewTaskLiabilityReservationKey(taskKey, duty, operator))
+	if errors.Is(err, collections.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if row.Status != types.TaskLiabilityStatusReserved {
+		return nil
+	}
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
+	cacheCtx, write := sdkCtx.CacheContext()
+	if _, err := k.closeTaskLiabilityReservationInCache(sdk.WrapSDKContext(cacheCtx), taskKey, operator, duty,
+		types.TaskLiabilityStatusReleased, 0, height, nil); err != nil {
+		return err
 	}
 	write()
 	return nil

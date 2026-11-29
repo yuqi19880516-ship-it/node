@@ -7,7 +7,6 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
-	hubtypes "github.com/TrueOpen/node/x/hub/types"
 	shared "github.com/TrueOpen/node/x/shared/types"
 	"github.com/TrueOpen/node/x/task/types"
 )
@@ -104,39 +103,4 @@ func TestLateRoundIsPaidAsWell(t *testing.T) {
 	require.Zero(t, f.credited(second.Members[2]))
 	// reserved = Worker gross + four seats + two unvoted seats + refund
 	require.Equal(t, shared.NewAmount(f.reserved-batchGross-2*batchRoundFee), settlement.RefundAmount)
-}
-
-// The re-audit panel is paid from the fee its opener put up, when the task
-// settles: a seat to each member that voted, the rest to the treasury. A fee
-// that went back to the opener leaves nothing to pay.
-func TestReauditPanelIsPaidFromTheOpenersFee(t *testing.T) {
-	for _, overturn := range []bool{false, true} {
-		f := newBatchFixture(t, 4_000, 9)
-		f.openAndProveSampled(t, f.audit)
-		f.reload(t)
-		audit := f.publish(t, votePass)
-		opener := sdk.AccAddress(bytes.Repeat([]byte{0xd1}, 20)).String()
-		_, err := f.server.RequestAnchorReaudit(f.at(int64(audit.ProvisionalHeight+1)), f.reauditMsg(opener, batchRoundFee))
-		require.NoError(t, err)
-		reaudit := f.assign(t)
-		verdict := votePass
-		if overturn {
-			verdict = voteReject
-		}
-		f.castVotes(t, reaudit, reaudit.AssignmentHeight+1, verdict, verdict)
-		audit = f.reload(t)
-		require.NotZero(t, audit.ResultHeight)
-		_, err = f.settleNow(t, audit.ResultHeight+1)
-		require.NoError(t, err)
-		if overturn {
-			require.Zero(t, f.credited(reaudit.Members[0]), "the fee went back to the opener")
-			require.Zero(t, f.transfers(shared.TaskChallengeEffectModuleName, hubtypes.TreasuryModuleName))
-			continue
-		}
-		require.Equal(t, batchSeat, f.credited(reaudit.Members[0]))
-		require.Equal(t, batchSeat, f.credited(reaudit.Members[1]))
-		require.Zero(t, f.credited(reaudit.Members[2]))
-		require.Equal(t, int64(batchSeat), f.transfers(shared.TaskChallengeEffectModuleName, hubtypes.TreasuryModuleName), "the unvoted seat")
-		require.Equal(t, int64(2*batchSeat), f.transfers(shared.TaskChallengeEffectModuleName, hubtypes.RewardsModuleName))
-	}
 }

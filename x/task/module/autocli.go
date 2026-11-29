@@ -361,12 +361,12 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 				{
 					RpcMethod: "SubmitAnchorPanelVote",
 					Use:       "submit-anchor-panel-vote",
-					Short:     "Record a panel Verifier's vote on a Worker's anchor proof: holds, does not hold, or cannot download",
+					Short:     "Refused: a panel Verifier commits its proof verdict with submit-verify-commit and reveals it with submit-verify-result",
 				},
 				{
 					RpcMethod: "RequestAnchorReaudit",
 					Use:       "request-anchor-reaudit",
-					Short:     "Pay for one re-audit of a provisional anchor verdict by three other Verifiers",
+					Short:     "Not accepted: a published panel verdict is challenged with open-challenge-round",
 				},
 				{
 					RpcMethod: "ReleaseAnchorBrake",
@@ -414,7 +414,7 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 				{
 					RpcMethod: "OpenChallengeRound",
 					Use:       "open-challenge-round",
-					Short:     "Open the funded verification round 2",
+					Short:     "Open the funded challenge round of a task (verification round 2, or the challenge of a published panel verdict)",
 				},
 				{
 					RpcMethod:      "SettleTask",

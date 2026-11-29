@@ -721,6 +721,9 @@ func (k Keeper) cleanupAnchorAudit(ctx context.Context, taskKey types.TaskKey) (
 		}
 	}
 	if isAnchorPanelAudit(state) {
+		if deleted, err := k.removeAnchorPanelRoundRow(ctx, taskKey, state); err != nil || deleted {
+			return boolCount(deleted), err
+		}
 		if has, err := k.anchorPanelHasWork(ctx, taskKey, state); err != nil {
 			return 0, err
 		} else if has {

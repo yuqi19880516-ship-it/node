@@ -55,6 +55,11 @@ func (m msgServer) OpenChallengeRound(ctx context.Context, req *types.MsgOpenCha
 	// is, not by the phase its round-1 close happens to leave it in.
 	if round1Assignment, err := m.k.ReadVerifierAssignment(ctx, types.NewVerifyRoundKey(taskKey, types.VerifyRoundV1)); err == nil &&
 		isAnchorOnlyAssignment(round1Assignment) {
+		// The one exception: an audit decided by a Verifier panel has a round
+		// with Verifiers, and its published verdict can be challenged.
+		if audit, err := m.k.AnchorAudit.Get(ctx, taskKey); err == nil && isAnchorPanelAudit(audit) {
+			return m.openAnchorPanelChallenge(ctx, req, core, audit, openerBytes, opener, maxDebit, height)
+		}
 		return nil, errorsmod.Wrap(types.ErrInvalidOpenVerify, anchorOnlyNoChallengeReason)
 	}
 	if core.TaskPhase != types.TaskPhase_TASK_PHASE_REVEALING ||

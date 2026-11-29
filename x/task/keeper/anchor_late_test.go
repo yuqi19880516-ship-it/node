@@ -218,8 +218,7 @@ func TestNoLateSubmissionEndsAsLateExpired(t *testing.T) {
 func TestUnavailablePanelIsCuredByRecordingTheProofAgain(t *testing.T) {
 	f := newProvedAnchorLateFixture(t, 4_000, 9)
 	first := f.assign(t)
-	voteAt := first.AssignmentHeight + 1
-	f.castVotes(t, first, voteAt, voteUnavailable, voteUnavailable)
+	voteAt := f.castVotes(t, first, first.AssignmentHeight+1, voteUnavailable, voteUnavailable).Height
 	audit := f.reload(t)
 	require.Zero(t, audit.ResultHeight, "with a late window an unavailable round ends nothing")
 	require.Equal(t, lateStateAwaiting, audit.LateState)
@@ -283,12 +282,13 @@ func TestSecondUnavailablePanelLeadsToLateExpired(t *testing.T) {
 func (f *anchorPanelFixture) silence(t *testing.T) types.AnchorAuditState {
 	t.Helper()
 	round := f.assign(t)
-	require.Zero(t, f.sweep(t, round.VoteDeadlineHeight), "the round is open through its deadline height")
-	require.Equal(t, uint64(1), f.sweep(t, round.VoteDeadlineHeight+1))
+	commitDeadline := f.commitDeadline(t, round)
+	require.Zero(t, f.sweep(t, commitDeadline), "the round is open through its commit deadline height")
+	require.Equal(t, uint64(1), f.sweep(t, commitDeadline+1), "a round nobody committed to is closed after the commit deadline")
 	audit := f.reload(t)
 	require.Equal(t, noVerdict, audit.TaskVerdict)
 	require.Equal(t, sourcePanel, audit.ResultSource)
-	require.Equal(t, round.VoteDeadlineHeight+1, audit.ResultHeight)
+	require.Equal(t, commitDeadline+1, audit.ResultHeight)
 	require.Len(t, audit.PanelRounds, 1)
 	return audit
 }

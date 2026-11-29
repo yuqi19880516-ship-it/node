@@ -96,10 +96,7 @@ func (k Keeper) processRoleFaultPrune(ctx context.Context, key types.RoleFaultPr
 	}
 	// Dispatch rejection/contradiction faults can precede a funded Task and
 	// have no Task settlement consumer. Their own audited retention suffices.
-	// A panel Verifier's fault is recorded on the panel's own facts, which no
-	// settlement consumes; its own retention suffices as well.
-	closed := state.FaultClass == shared.FaultKind_FAULT_KIND_WORKER_DISPATCH_INELIGIBLE || state.FaultClass == shared.FaultKind_FAULT_KIND_WORKER_DISPATCH_CONTRADICTION ||
-		state.FaultClass == shared.FaultKind_FAULT_KIND_ANCHOR_VERIFIER_MISSED || state.FaultClass == shared.FaultKind_FAULT_KIND_ANCHOR_VERIFIER_WRONG_VOTE
+	closed := state.FaultClass == shared.FaultKind_FAULT_KIND_WORKER_DISPATCH_INELIGIBLE || state.FaultClass == shared.FaultKind_FAULT_KIND_WORKER_DISPATCH_CONTRADICTION
 	if !closed {
 		closed, err = k.roleFaultConsumers.RoleFaultConsumersClosed(ctx, state.TaskId, state.EvidenceDigest, state.FaultId)
 	}

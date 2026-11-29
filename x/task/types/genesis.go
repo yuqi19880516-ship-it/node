@@ -780,7 +780,8 @@ func validateExtendedGenesisRows(
 		if _, ok := cores[tid]; !ok {
 			return fmt.Errorf("commit %s references missing task core", commitKey)
 		}
-		if _, ok := verifierAssignments[verifyRoundKey(tid, state.VerifyRound)]; !ok {
+		if _, ok := verifierAssignments[verifyRoundKey(tid, state.VerifyRound)]; !ok &&
+			!AnchorPanelMemberOf(gs.AnchorAudits, state.TaskId, state.VerifyRound, state.VerifierOperatorAddress) {
 			return fmt.Errorf("commit %s references missing verifier assignment", commitKey)
 		}
 		if _, duplicate := commits[commitKey]; duplicate {
@@ -1104,4 +1105,27 @@ func addUnique(seen map[string]struct{}, key, format string, args ...any) error 
 	}
 	seen[key] = struct{}{}
 	return nil
+}
+
+// AnchorPanelMemberOf reports whether operator is a drawn member of the panel
+// round numbered verifyRound of the task's anchor audit. The commit and result
+// rows of a panel round are scoped by the audit row; the round has no stored
+// Verifier assignment.
+func AnchorPanelMemberOf(audits []AnchorAuditState, taskID []byte, verifyRound uint32, operator string) bool {
+	for _, audit := range audits {
+		if audit.AuditMode != AnchorAuditModePanel || !bytes.Equal(audit.TaskId, taskID) {
+			continue
+		}
+		for _, round := range audit.PanelRounds {
+			if round.PanelRound != verifyRound {
+				continue
+			}
+			for _, member := range round.Members {
+				if member == operator {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

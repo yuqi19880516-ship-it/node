@@ -430,8 +430,7 @@ func isValidModelSupportActivationKind(kind ModelSupportActivationKind) bool {
 
 func isValidFaultKind(kind shared.FaultKind) bool {
 	switch kind {
-	case shared.FaultKind_FAULT_KIND_WORKER_DISPATCH_INELIGIBLE, shared.FaultKind_FAULT_KIND_WORKER_DISPATCH_CONTRADICTION,
-		shared.FaultKind_FAULT_KIND_ANCHOR_VERIFIER_MISSED, shared.FaultKind_FAULT_KIND_ANCHOR_VERIFIER_WRONG_VOTE:
+	case shared.FaultKind_FAULT_KIND_WORKER_DISPATCH_INELIGIBLE, shared.FaultKind_FAULT_KIND_WORKER_DISPATCH_CONTRADICTION:
 		return true
 	}
 	return kind >= shared.FaultKind_FAULT_KIND_TIMEOUT && kind <= shared.FaultKind_FAULT_KIND_WORKER_VALUES_INVALID

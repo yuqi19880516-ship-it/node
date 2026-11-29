@@ -127,40 +127,48 @@ func TestPanelAssignmentCarriesTheRegistrationHash(t *testing.T) {
 	require.Equal(t, f.keeper.AnchorRegistrationHash(f.ctx, core.ModelId, core.ProfileVersion), list.Assignments[0].RegistrationHash)
 }
 
-// A re-audit rejects a task whose published verdict was PASS while the model's
-// brake is tripped: the Worker's slash, the batch forfeiture and the slashes
-// of the two overturned voters all wait. A release that applies them slashes
-// the voters and pays the re-audit opener; a release that discards drops them.
-func TestBrakeWithholdsTheWrongVoteSlashesWithTheRejection(t *testing.T) {
+// A challenge round rejects a task whose published verdict was PASS while the
+// model's brake is tripped: the Worker's slash and the batch forfeiture wait,
+// and the round-divergence effect on the two overturned members is not
+// applied, at settlement or at the release. A commit without a result is not
+// held back by the brake.
+func TestBrakeKeepsTheDivergenceEffectOffTheOverturnedMembers(t *testing.T) {
 	for _, apply := range []bool{true, false} {
-		f := newTunedAnchorPanelFixture(t, 4_000, 9, func(params *types.TaskParamsV1) {
-			standingParams(params)
-			params.Verification.AnchorReauditRewardBps = 500
+		f, _ := newChallengeFixture(t, 9, func(params *types.TaskParamsV1) {
+			lateParams(lateFreeCount)(params)
 			params.Verification.AnchorBrakeMinCases = 1
 			params.Verification.AnchorBrakeMultipleX1000 = types.RecommendedAnchorBrakeMultipleX1000
 			params.Verification.AnchorBrakeBaselinePeriods = types.RecommendedAnchorBrakeBaselinePeriods
 		})
-		f.openAndProveSampled(t, f.audit)
-		f.reload(t)
-		first, opener := f.overturn(t, votePass)
+		f.publish(t, votePass)
+		f.openChallenge(t, challengeOpener())
+		challenge := f.assign(t)
+		// Two members reveal REJECT; the third commits and does not reveal.
+		for _, member := range challenge.Members {
+			require.NoError(t, f.commit(t, challenge, member, voteReject, challenge.AssignmentHeight+1))
+		}
+		for _, member := range challenge.Members[:2] {
+			require.NoError(t, f.reveal(t, challenge, member, voteReject, challenge.AssignmentHeight+2))
+		}
+		f.sweep(t, f.dueHeight(t)+1)
+		audit := f.reload(t)
+		require.Equal(t, voteReject, audit.TaskVerdict)
+		settledAt := audit.FinalHeight + 1
+		_, err := f.settleNow(t, settledAt)
+		require.NoError(t, err)
 		require.Empty(t, *f.faults, "the Worker's slash is withheld")
-		require.Empty(t, f.hubState.verifierFaults, "and the voters' slashes with it")
-		require.True(t, f.standing(t, first.Members[0]).Deactivated, "deactivation does not wait")
+		require.Empty(t, f.verifierFaultsOf(hubtypes.FaultTypeRoundDivergence))
+		require.Equal(t, []string{challenge.Members[2]}, f.verifierFaultsOf(hubtypes.FaultTypeCommitNoResult), "a commit without a result is not held back")
 
 		core := mustCore(t, f.anchorOnlyFixture)
-		settledAt := f.reload(t).ResultHeight + 1
 		resolved, err := f.keeper.resolveAnchorBrakeEffects(f.at(int64(settledAt+1)), core.ModelId, settledAt/latePeriod, apply, settledAt+1)
 		require.NoError(t, err)
-		require.Equal(t, uint32(3), resolved, "one Worker slash and two Verifier slashes")
-		if !apply {
+		require.Equal(t, uint32(1), resolved, "the Worker's slash only")
+		require.Empty(t, f.verifierFaultsOf(hubtypes.FaultTypeRoundDivergence))
+		if apply {
+			require.Len(t, *f.faults, 1)
+		} else {
 			require.Empty(t, *f.faults)
-			require.Empty(t, f.hubState.verifierFaults)
-			require.Empty(t, f.hubState.treasuryPaid)
-			continue
 		}
-		require.Len(t, *f.faults, 1)
-		require.Len(t, f.hubState.verifierFaults, 2)
-		require.Equal(t, "anchor_verifier_wrong_vote", f.hubState.verifierFaults[0].FaultType)
-		require.Equal(t, uint64(2*1_000*500/10_000), f.hubState.treasuryPaid[opener])
 	}
 }

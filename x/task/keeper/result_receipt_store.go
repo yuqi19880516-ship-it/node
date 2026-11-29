@@ -65,7 +65,14 @@ func (k Keeper) resultReceiptToStore(state types.ResultReceiptState) (internalty
 	if err != nil {
 		return internaltypes.ResultReceiptStoreState{}, err
 	}
+	var proofVerdict []byte
+	if state.ProofVerdict != nil {
+		if proofVerdict, err = state.ProofVerdict.Marshal(); err != nil {
+			return internaltypes.ResultReceiptStoreState{}, err
+		}
+	}
 	return internaltypes.ResultReceiptStoreState{
+		ProofVerdict:            proofVerdict,
 		CommitKey:               append([]byte(nil), state.CommitKey...),
 		TaskId:                  append([]byte(nil), state.TaskId...),
 		VerifyRound:             state.VerifyRound,
@@ -95,7 +102,15 @@ func (k Keeper) ProjectResultReceiptStore(stored internaltypes.ResultReceiptStor
 	if err != nil {
 		return types.ResultReceiptState{}, err
 	}
+	var proofVerdict *types.ProofVerdictResultV1
+	if len(stored.ProofVerdict) != 0 {
+		proofVerdict = &types.ProofVerdictResultV1{}
+		if err := proofVerdict.Unmarshal(stored.ProofVerdict); err != nil {
+			return types.ResultReceiptState{}, err
+		}
+	}
 	return types.ResultReceiptState{
+		ProofVerdict:            proofVerdict,
 		CommitKey:               append([]byte(nil), stored.CommitKey...),
 		TaskId:                  append([]byte(nil), stored.TaskId...),
 		VerifyRound:             stored.VerifyRound,

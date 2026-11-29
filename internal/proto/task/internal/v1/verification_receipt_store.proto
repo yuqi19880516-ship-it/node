@@ -54,4 +54,7 @@ message ResultReceiptStoreState {
   uint32 metric_leaf_count = 17;
   bytes verifier_evidence_key_commitment = 18;
   bytes verifier_value_root = 19;
+  // Marshaled task.v1.ProofVerdictResultV1 of a panel-round receipt; empty on
+  // a logprob round.
+  bytes proof_verdict = 20;
 }

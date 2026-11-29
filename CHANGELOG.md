@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- **Consensus-breaking: a panel Verifier holds and risks what the Verifier of
+  a verification round holds and risks.**
+  - Every drawn panel member reserves the task liability of the Verifier duty
+    at assignment, from the facts frozen with its hand-raise. The Hub checks
+    the audit capability for it (`FrozenFactLiabilityRequest.AuditPanel`); a
+    request without the mark is judged as before. A panel candidate must have
+    the liability available in its bond. If the reservation of a drawn member
+    cannot be taken, none is taken and the round ends as a round that could
+    not be formed (no decision; the task is settled unverified and refunded).
+  - The reservations are released with the task's settlement. A round whose
+    members revealed UNAVAILABLE and that the round of a late submission may
+    follow releases the members that revealed at once
+    (`ReleaseTaskLiability`), so a task never holds more than the 8 Verifier
+    reservations the Hub admits.
+  - At the task's settlement a member without a commit gets `verifier_miss`
+    and a member with a commit and no result gets `commit_no_result` with the
+    task's frozen `result_reveal_missing_slash_bps`, through
+    `ApplyTaskRoleFault`, on the classification of the task's effective round:
+    jail count, weight and tombstone as for a verification round. A member
+    that revealed gets nothing. A member is faulted only if the round ran past
+    its commit deadline (miss) or had a reveal phase that ran past its reveal
+    deadline (no result); a member without a reservation is not faulted; a
+    fault the Hub cannot apply is left out and does not hold up the settlement.
+  - Removed: the Hub entry `ApplyPanelVerifierFault`, `PayTreasuryShare`, the
+    fault types `anchor_verifier_missed` / `anchor_verifier_wrong_vote` (fault
+    kinds 10 and 11 are no longer valid in a role fault row) and the invariant
+    and prune exceptions made for them; the miss counters, the suspension, the
+    deactivation and its effect on `QueryModelCapability` and on declaring the
+    audit capability; the slash and the opener's reward for an overturned vote.
+  - Kept: the bond allowance (`anchor_verifier_bond_multiple`,
+    `anchor_verifier_allowance_window_blocks`), off at zero.
+    `VerifierAuditStandingState` holds `audited_value` and `updated_height`
+    only; `QueryVerifierAuditStanding` reports those and the allowance limit.
+  - No longer read: `anchor_verifier_miss_trigger_count`,
+    `anchor_verifier_miss_window_blocks`, `anchor_verifier_miss_slash_bps`,
+    `anchor_verifier_miss_slash_from_trigger`,
+    `anchor_verifier_wrong_vote_slash_bps`, `anchor_reaudit_reward_bps`. The
+    fields stay and are still validated.
+
 - **Consensus-breaking: one automatic panel round per audit.** The automatic
   re-assignment of a panel round is removed. Three Verifiers are drawn once;
   like a verification round of the logprob flow, the round is not repeated

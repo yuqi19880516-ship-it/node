@@ -121,6 +121,7 @@ const (
 	DomainPrefillTokenMetricLeafV2        = "TRUEOPEN_PREFILL_TOKEN_METRIC_LEAF_V2"
 	DomainPrefillTokenMetricRootV2        = "TRUEOPEN_PREFILL_TOKEN_METRIC_ROOT_V2"
 	DomainProfileVerificationSnapshotV1   = "TRUEOPEN_PROFILE_VERIFICATION_SNAPSHOT_V1"
+	DomainProofVerdictResultV1            = "TRUEOPEN_PROOF_VERDICT_RESULT_V1"
 	DomainQueryRPCV1                      = "TRUEOPEN_QUERY_RPC_V1"
 	DomainQuerySelectorV1                 = "TRUEOPEN_QUERY_SELECTOR_V1"
 	DomainReplaceBuilderSetV1             = "TRUEOPEN_REPLACE_BUILDER_SET_V1"

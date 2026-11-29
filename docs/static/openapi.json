@@ -5946,6 +5946,40 @@
       },
       "type": "object"
     },
+    "task.v1.ProofVerdictResultV1": {
+      "description": "ProofVerdictResultV1 is the result a Verifier reveals on a round of the\nanchor-audit panel, in place of a logprob metric summary: the verdict it\nreached by checking the Worker's proof.\n\nIt is carried by the same commit and reveal messages as a logprob result.\nVerifyCommitV1 is unchanged. A ResultReceiptV3 that carries proof_verdict\nbinds it through verifier_value_root, which must equal\n\n  H_FIELDS_V1(\"TRUEOPEN_PROOF_VERDICT_RESULT_V1\",\n    chain_id, task_id, uint32_be(verify_round), verifier_operator_address,\n    opening_hash, proof_hash, uint32_be(verdict), position_verdicts)\n\nwhere position_verdicts is one field: uint32_be(count) followed, for each\nentry in message order, by uint64_be(position) || uint32_be(verdict),\n\nso the existing TRUEOPEN_RESULT_COMMITMENT_V3 preimage (which contains\nverifier_value_root and salt) commits to the verdict. The reason strings are\ninformational and are not part of the preimage.",
+      "properties": {
+        "opening_hash": {
+          "description": "Must equal the opening hash recorded for the audit.",
+          "format": "trueopen-hash32",
+          "maxLength": 66,
+          "minLength": 66,
+          "pattern": "^0x[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "proof_hash": {
+          "description": "Must equal the Worker proof hash recorded for the audit.",
+          "format": "trueopen-hash32",
+          "maxLength": 66,
+          "minLength": 66,
+          "pattern": "^0x[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/definitions/task.v1.AnchorVerdictV1",
+          "description": "PASS, REJECT or UNAVAILABLE."
+        },
+        "verdicts": {
+          "description": "PASS and REJECT list exactly the sampled positions; empty for UNAVAILABLE.",
+          "items": {
+            "$ref": "#/definitions/task.v1.AnchorPositionVerdictV1",
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "task.v1.QueryAnchorAuditResponse": {
       "description": "QueryAnchorAuditResponse defines the QueryAnchorAuditResponse wire type.",
       "properties": {
@@ -6572,6 +6606,10 @@
           "minLength": 66,
           "pattern": "^0x[0-9a-f]{64}$",
           "type": "string"
+        },
+        "proof_verdict": {
+          "$ref": "#/definitions/task.v1.ProofVerdictResultV1",
+          "description": "The revealed proof verdict of an anchor-audit panel round; absent on a\nlogprob round."
         },
         "result_payload_hash": {
           "format": "trueopen-hash32",

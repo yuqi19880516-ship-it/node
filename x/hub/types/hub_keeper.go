@@ -155,6 +155,11 @@ type FrozenFactLiabilityRequest struct {
 	ModelID                   []byte
 	ProfileVersion            uint32
 	Height                    uint64
+	// AuditPanel marks the Verifier duty of an anchor-audit panel member: the
+	// reservation then requires the operator's audit capability where a
+	// verification round requires its verification capability. Everything else
+	// about the reservation is the same.
+	AuditPanel bool
 }
 
 // TaskLiabilityReservationSnapshot is the read-only economic basis exposed to
@@ -309,11 +314,10 @@ type HubKeeper interface {
 	AcquireBusObjectiveEvidenceResponsibility(ctx context.Context, locator shared.BusObjectiveEvidenceResponsibilityV1) (shared.BusObjectiveEvidenceResponsibilityReceiptV1, error)
 	ReleaseBusObjectiveEvidenceResponsibility(ctx context.Context, locator shared.BusObjectiveEvidenceResponsibilityV1) (shared.BusObjectiveEvidenceResponsibilityReceiptV1, error)
 	AcquirePendingStageDuty(ctx context.Context, operatorAddress string) error
-	// ApplyPanelVerifierFault records a panel Verifier's fault and slashes
-	// its bond; it reports the amount taken.
-	ApplyPanelVerifierFault(ctx context.Context, fact TaskRoleFaultFact) (RoleFaultState, uint64, error)
-	// PayTreasuryShare pays a share of a slash from the treasury.
-	PayTreasuryShare(ctx context.Context, recipient string, amount uint64) (uint64, error)
+	// ReleaseTaskLiability releases one operator's reserved liability for a
+	// task before the task settles. Releasing a reservation that is already
+	// released, or that does not exist, changes nothing.
+	ReleaseTaskLiability(ctx context.Context, taskID []byte, duty shared.Duty, operatorAddress string, height uint64) error
 	// SetWorkerDispatchPause sets or clears one pause reason on the operator's
 	// service bond; it reports the reasons standing afterwards and whether
 	// anything changed.
