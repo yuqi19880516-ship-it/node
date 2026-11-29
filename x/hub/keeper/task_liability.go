@@ -19,7 +19,7 @@ const (
 	maxWorkerLiabilitiesPerTaskV1 = 1
 	// A Task retains round-1 liabilities through finality and may reserve a
 	// disjoint five-member challenge set at the same time.
-	maxVerifierLiabilitiesPerTaskV1 = 8
+	maxVerifierLiabilitiesPerTaskV1 = types.MaxVerifierLiabilitiesPerTaskV1
 	maxTaskLiabilitiesPerTaskV1     = maxWorkerLiabilitiesPerTaskV1 + maxVerifierLiabilitiesPerTaskV1
 )
 
