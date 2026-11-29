@@ -64,6 +64,73 @@ func anchorChallengeRoundID(chainID string, taskHash []byte, round uint32) ([32]
 	return sha256.Sum256(preimage), nil
 }
 
+// anchorChallengeSlashSource returns the round id under which the Hub keeps
+// the slashes of the task's panel challenge round, if its audit has one.
+func (k Keeper) anchorChallengeSlashSource(ctx context.Context, taskKey types.TaskKey) ([]byte, types.AnchorAuditState, bool) {
+	audit, err := k.AnchorAudit.Get(ctx, taskKey)
+	if err != nil || !isAnchorPanelAudit(audit) {
+		return nil, audit, false
+	}
+	round, found := anchorChallengeRound(audit)
+	if !found {
+		return nil, audit, false
+	}
+	core, err := k.TaskCore.Get(ctx, taskKey)
+	if err != nil {
+		return nil, audit, false
+	}
+	roundID, err := anchorChallengeRoundID(sdkChainID(ctx), core.AcceptedTaskHash, round.PanelRound)
+	if err != nil {
+		return nil, audit, false
+	}
+	return roundID[:], audit, true
+}
+
+// AnchorPanelChallengeSlash reports whether a slash the Hub recorded for
+// taskID under the challenge-effect source sourceID against operator is the
+// divergence slash of that task's panel challenge: the source is the round id
+// of the audit's challenge round and operator revealed the verdict that round
+// overturned. Such a slash has no round-effect row in this module.
+func (k Keeper) AnchorPanelChallengeSlash(ctx context.Context, taskID, sourceID []byte, operator string) bool {
+	if len(taskID) != types.Hash32Len {
+		return false
+	}
+	roundID, audit, found := k.anchorChallengeSlashSource(ctx, types.NewTaskKey(taskID))
+	if !found || !bytes.Equal(roundID, sourceID) {
+		return false
+	}
+	for _, voter := range anchorOverturnedVoters(audit) {
+		if voter == operator {
+			return true
+		}
+	}
+	return false
+}
+
+// AnchorPanelOverturnedMember reports whether operator revealed, on a panel
+// round of taskID's audit, the verdict that the audit's challenge round
+// overturned. The round-divergence fault of such a member is recorded by the
+// Hub's round-effect entry, with the classification digest of the task's own
+// class row.
+func (k Keeper) AnchorPanelOverturnedMember(ctx context.Context, taskID []byte, operator string) bool {
+	if len(taskID) != types.Hash32Len {
+		return false
+	}
+	audit, err := k.AnchorAudit.Get(ctx, types.NewTaskKey(taskID))
+	if err != nil || !isAnchorPanelAudit(audit) {
+		return false
+	}
+	if _, found := anchorChallengeRound(audit); !found {
+		return false
+	}
+	for _, voter := range anchorOverturnedVoters(audit) {
+		if voter == operator {
+			return true
+		}
+	}
+	return false
+}
+
 func isAnchorChallengeKind(kind types.AnchorPanelRoundKindV1) bool {
 	return kind == types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_REAUDIT
 }

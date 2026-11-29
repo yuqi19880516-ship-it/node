@@ -332,6 +332,14 @@ func (k Keeper) runTaskCleanupStep(
 			}
 		}
 
+		// The slashes of a panel challenge round are kept by the Hub under
+		// that round's own id.
+		if roundID, _, found := k.anchorChallengeSlashSource(ctx, taskKey); found {
+			if deleted, err := k.hubKeeper.DeleteOneRoundSlashSummary(ctx, taskKey, roundID); err != nil || deleted {
+				return taskCleanupStepResult{visited: 1, deleted: boolCount(deleted)}, err
+			}
+		}
+
 		if deleted, err := deleteFirstMapRow(ctx, k.RoundEconomicEffect,
 			collections.NewPrefixedTripleRange[types.Hash32Key, uint32, uint32](taskKey)); err != nil || deleted {
 			return taskCleanupStepResult{visited: 1, deleted: boolCount(deleted)}, err

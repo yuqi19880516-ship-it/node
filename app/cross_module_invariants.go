@@ -320,6 +320,15 @@ func (app *App) ensureRoleFaultEvidenceScope(ctx context.Context) error {
 			}
 			continue
 		}
+		// The round-divergence fault of a panel member whose revealed verdict a
+		// challenge round overturned is recorded by the Hub's round-effect entry
+		// as a verification-round fault, on the digest of the task's one class
+		// row, which settlement wrote.
+		if bytes.Equal(only.EvidenceDigest, fault.EvidenceDigest) &&
+			fault.ClassificationSource == shared.FailureClassificationSource_FAILURE_CLASSIFICATION_SOURCE_VERIFICATION_ROUND &&
+			app.TaskKeeper.AnchorPanelOverturnedMember(ctx, fault.TaskId, fault.OperatorAddress) {
+			continue
+		}
 		if !bytes.Equal(only.EvidenceDigest, fault.EvidenceDigest) ||
 			only.ClassificationSource != fault.ClassificationSource {
 			return fmt.Errorf("role fault %s evidence_digest disagrees with the task failure class of task %s",
