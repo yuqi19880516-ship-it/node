@@ -39,10 +39,9 @@ const (
 	// anchorPanelFirstRound is the number of an audit's first panel round.
 	// Round 1 is the task's own verification round.
 	anchorPanelFirstRound = types.ChallengeVerifyRoundV1
-	// anchorPanelMaxRounds bounds the panel rounds of one audit: the first
-	// round, one automatic re-assignment, one round on a late submission and
-	// one re-audit.
-	anchorPanelMaxRounds = uint32(4)
+	// anchorPanelMaxRounds bounds the panel rounds of one audit: the panel
+	// round, one round on a late submission and one re-audit.
+	anchorPanelMaxRounds = uint32(3)
 )
 
 // isAnchorPanelRound reports a verify-round number a panel round may carry.

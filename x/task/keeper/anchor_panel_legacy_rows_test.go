@@ -19,7 +19,6 @@ func (f *legacyHandraiseFixture) requireNoPanelRows(t *testing.T) {
 		"AnchorPanelDueHeight":      types.AnchorPanelDueHeightKey.Bytes(),
 		"AnchorPanelMemberIndex":    types.AnchorPanelMemberIndexKey.Bytes(),
 		"AnchorUnderReviewIndex":    types.AnchorUnderReviewIndexKey.Bytes(),
-		"AnchorPanelLastScanHeight": types.AnchorPanelLastScanHeightKey.Bytes(),
 	}
 	for _, row := range f.storeRows(t) {
 		for name, prefix := range prefixes {

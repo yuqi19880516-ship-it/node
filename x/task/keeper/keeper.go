@@ -129,24 +129,23 @@ type Keeper struct {
 	// with a frozen fixed-length eligibility bitmap plus dense rank members.
 	// Commit / ResultReceipt / FullResultReveal are keyed by the commit_key,
 	// which is the only registered derivation and the only one that binds chain_id.
-	InferReceipt              collections.Map[types.TaskKey, internaltypes.InferReceiptStoreState]
-	AnchorAudit               collections.Map[types.TaskKey, types.AnchorAuditState]
-	AnchorValidatorVote       collections.Map[collections.Pair[types.TaskKey, []byte], types.AnchorValidatorVoteState]
-	AnchorVoteKey             collections.Map[[]byte, types.AnchorVoteKeyState]
-	AnchorPanelSelection      collections.Map[types.TaskKey, internaltypes.AnchorPanelSelectionStoreState]
-	AnchorPanelDueIndex       collections.KeySet[types.DeadlineIndexKey]
-	AnchorPanelDueHeight      collections.Map[types.TaskKey, uint64]
-	AnchorPanelMemberIndex    collections.KeySet[types.RoleActiveTaskKey]
-	AnchorUnderReviewIndex    collections.KeySet[types.TaskKey]
-	AnchorPanelLastScanHeight collections.Item[uint64]
-	WorkerTimeoutLedger       collections.Map[types.AddrKey, types.WorkerTimeoutLedgerState]
-	WorkerLateIndex           collections.KeySet[types.RoleActiveTaskKey]
-	VerifierAuditStanding     collections.Map[types.AddrKey, types.VerifierAuditStandingState]
-	WorkerBatch               collections.Map[collections.Pair[types.AddrKey, uint64], types.WorkerBatchState]
-	WorkerBatchTask           collections.Map[types.TaskKey, types.WorkerBatchTaskState]
-	WorkerBatchTaskIndex      collections.KeySet[collections.Triple[types.AddrKey, uint64, types.TaskKey]]
-	WorkerBatchCloseIndex     collections.KeySet[collections.Triple[uint64, types.AddrKey, uint64]]
-	WorkerBatchQueue          collections.KeySet[collections.Triple[uint64, types.AddrKey, uint64]]
+	InferReceipt           collections.Map[types.TaskKey, internaltypes.InferReceiptStoreState]
+	AnchorAudit            collections.Map[types.TaskKey, types.AnchorAuditState]
+	AnchorValidatorVote    collections.Map[collections.Pair[types.TaskKey, []byte], types.AnchorValidatorVoteState]
+	AnchorVoteKey          collections.Map[[]byte, types.AnchorVoteKeyState]
+	AnchorPanelSelection   collections.Map[types.TaskKey, internaltypes.AnchorPanelSelectionStoreState]
+	AnchorPanelDueIndex    collections.KeySet[types.DeadlineIndexKey]
+	AnchorPanelDueHeight   collections.Map[types.TaskKey, uint64]
+	AnchorPanelMemberIndex collections.KeySet[types.RoleActiveTaskKey]
+	AnchorUnderReviewIndex collections.KeySet[types.TaskKey]
+	WorkerTimeoutLedger    collections.Map[types.AddrKey, types.WorkerTimeoutLedgerState]
+	WorkerLateIndex        collections.KeySet[types.RoleActiveTaskKey]
+	VerifierAuditStanding  collections.Map[types.AddrKey, types.VerifierAuditStandingState]
+	WorkerBatch            collections.Map[collections.Pair[types.AddrKey, uint64], types.WorkerBatchState]
+	WorkerBatchTask        collections.Map[types.TaskKey, types.WorkerBatchTaskState]
+	WorkerBatchTaskIndex   collections.KeySet[collections.Triple[types.AddrKey, uint64, types.TaskKey]]
+	WorkerBatchCloseIndex  collections.KeySet[collections.Triple[uint64, types.AddrKey, uint64]]
+	WorkerBatchQueue       collections.KeySet[collections.Triple[uint64, types.AddrKey, uint64]]
 	// AnchorBrake is the per-model, per-period REJECT statistic; AnchorBrakePending
 	// holds the Worker slashes withheld while a brake is tripped, by task.
 	AnchorBrake        collections.Map[collections.Pair[types.Hash32Key, uint64], types.AnchorBrakeState]
@@ -348,7 +347,6 @@ func NewKeeper(storeService corestore.KVStoreService, transientStoreService core
 		AnchorPanelDueHeight:                collections.NewMap(sb, types.AnchorPanelDueHeightKey, "anchor_panel_due_height", types.Hash32KeyCodec, collections.Uint64Value),
 		AnchorPanelMemberIndex:              collections.NewKeySet(sb, types.AnchorPanelMemberIndexKey, "anchor_panel_member_index", roleActiveTaskKeyCodec),
 		AnchorUnderReviewIndex:              collections.NewKeySet(sb, types.AnchorUnderReviewIndexKey, "anchor_under_review_index", types.Hash32KeyCodec),
-		AnchorPanelLastScanHeight:           collections.NewItem(sb, types.AnchorPanelLastScanHeightKey, "anchor_panel_last_scan_height", collections.Uint64Value),
 		WorkerTimeoutLedger:                 collections.NewMap(sb, types.WorkerTimeoutLedgerKey, "worker_timeout_ledger", types.AddrKeyCodec, codec.CollValue[types.WorkerTimeoutLedgerState](cdc)),
 		WorkerLateIndex:                     collections.NewKeySet(sb, types.WorkerLateIndexKey, "worker_late_index", roleActiveTaskKeyCodec),
 		AnchorProofGroupIndex:               collections.NewKeySet(sb, types.AnchorProofGroupIndexKey, "anchor_proof_group_index", collections.PairKeyCodec(types.Hash32KeyCodec, types.Hash32KeyCodec)),

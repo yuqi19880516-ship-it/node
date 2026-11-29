@@ -884,9 +884,9 @@ func (p TaskParamsV1) AnchorPanelRoundSpanBlocks() (uint64, bool) {
 
 // AnchorEffectiveVerdictWindowBlocks is how long after the proof deadline the
 // audit of a task frozen on this body may take. With the validator vote it is
-// the verdict window. With a Verifier panel it also covers the first round,
-// its re-assignment, the publication window and a re-audit, and, with late
-// submission, the late window and the round a late submission opens. A body
+// the verdict window. With a Verifier panel it also covers the panel round,
+// the publication window and a re-audit, and, with late submission, the late
+// window and the round a late submission opens. A body
 // whose panel schedule cannot be computed falls back to the verdict window.
 func (p TaskParamsV1) AnchorEffectiveVerdictWindowBlocks() uint64 {
 	v := p.Verification
@@ -897,7 +897,7 @@ func (p TaskParamsV1) AnchorEffectiveVerdictWindowBlocks() uint64 {
 	if !ok {
 		return v.AnchorVerdictWindowBlocks
 	}
-	parts := []uint64{v.AnchorVerdictWindowBlocks, span, span, span, v.AnchorPublicationWindowBlocks}
+	parts := []uint64{v.AnchorVerdictWindowBlocks, span, span, v.AnchorPublicationWindowBlocks}
 	if v.AnchorLateWindowBlocks != 0 {
 		parts = append(parts, v.AnchorLateWindowBlocks, span)
 	}

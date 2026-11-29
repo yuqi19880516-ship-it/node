@@ -13,19 +13,19 @@ import (
 	"github.com/TrueOpen/node/x/task/types"
 )
 
-// Verifier-panel audit: the life of an audit decided by panels.
+// Verifier-panel audit: three Verifiers check the Worker's proof and vote.
 //
-//	proof recorded ─► round 2 (first panel) ─► PASS / REJECT ─► provisional verdict
-//	                    │                                         │ publication window
-//	                    │ no conclusion                           ├─ nobody asks ─► final
-//	                    ▼                                         └─ re-audit (round 4, other members)
-//	                  round 3 (one automatic re-assignment)             ├─ opposite decision ─► that one is final
-//	                    ├─ PASS / REJECT ─► provisional verdict         └─ anything else ─► provisional stands
-//	                    └─ no conclusion ─► ends without a verdict
+//	proof recorded ─► round 2 (the panel round) ─► PASS / REJECT ─► provisional verdict
+//	                    │                                             │ publication window
+//	                    ├─ no decision ─► ends without a verdict      ├─ nobody asks ─► final
+//	                    │   (Worker paid)                             └─ re-audit (other members)
+//	                    └─ threshold UNAVAILABLE ─► Worker timeout:        ├─ opposite decision ─► that one is final
+//	                         late submission ─► one late round             └─ anything else ─► provisional stands
 //
-// Two members saying they could not obtain the material ends the audit as
-// "material unavailable": the Worker's duty to keep what it recorded
-// retrievable, settled like a missed deadline.
+// An audit has one automatic panel round, as a verification round of the
+// logprob flow has no automatic repetition. Drawn members that do not respond
+// are their own miss. The later rounds are the one a late submission of the
+// Worker opens and the one re-audit somebody pays for.
 //
 // The audit row records a result (result_height, task_verdict) only when the
 // verdict is final, so settlement reads it exactly as it reads any audit and
@@ -43,20 +43,6 @@ func anchorPanelOpenRound(state types.AnchorAuditState) (int, bool) {
 
 func isAnchorDecision(v types.AnchorVerdictV1) bool {
 	return v == types.AnchorVerdictV1_ANCHOR_VERDICT_V1_PASS || v == types.AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT
-}
-
-// anchorPanelRetryPending reports an audit whose first panel round ended with
-// no conclusion and whose automatic re-assignment has not been opened yet.
-func anchorPanelRetryPending(state types.AnchorAuditState) bool {
-	if state.ResultHeight != 0 || len(state.PanelRounds) != 1 || isAnchorDecision(state.ProvisionalVerdict) {
-		return false
-	}
-	round := state.PanelRounds[0]
-	if round.ClosedHeight == 0 || round.Attempt != 0 {
-		return false
-	}
-	step, _ := anchorPanelStepAfter(round.Kind, round.Result)
-	return step == anchorPanelStepRetry
 }
 
 // anchorPanelDueVerdict is the final verdict an audit has reached at height
@@ -266,10 +252,6 @@ func (k Keeper) closeAnchorPanelRound(
 		return err
 	}
 	step, reason := anchorPanelStepAfter(round.Kind, result)
-	if round.Attempt != 0 && step == anchorPanelStepRetry {
-		// A round on a late submission is not re-assigned.
-		step, reason = anchorPanelStepWorkerTimeout, types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE
-	}
 	switch step {
 	case anchorPanelStepProvisional:
 		params, err := k.ParamsForTask(ctx, taskKey)
@@ -293,23 +275,24 @@ func (k Keeper) closeAnchorPanelRound(
 			return err
 		}
 		return k.setAnchorPanelDue(ctx, taskKey, end)
-	case anchorPanelStepRetry:
-		// The re-assignment needs a candidate-pool scan. The sweep opens it, at
-		// most one scan per block.
-		return k.setAnchorPanelDue(ctx, taskKey, height)
+	case anchorPanelStepNoVerdict:
+		// No decision: fewer than the threshold of equal votes by the vote
+		// deadline, or no panel could be formed. There is no second automatic
+		// round. Silence of the drawn members says nothing about the Worker.
+		audit.TimeoutReason = reason
+		return k.finalizeAnchorPanelAudit(ctx, taskKey, audit, types.AnchorVerdictV1_ANCHOR_VERDICT_V1_NO_VERDICT,
+			types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_VERIFIER_PANEL,
+			"the panel round ended without a decision", height)
 	case anchorPanelStepWorkerTimeout:
 		if handled, err := k.recordAnchorWorkerTimeout(ctx, taskKey, audit, reason, height); err != nil || handled {
 			return err
 		}
+		// Without a late window the material the members could not obtain
+		// ends the audit like a missed deadline.
 		audit.TimeoutReason = reason
-		if reason == types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_UNAVAILABLE {
-			return k.finalizeAnchorPanelAudit(ctx, taskKey, audit, types.AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT,
-				types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_MATERIAL_UNAVAILABLE,
-				"panel members could not obtain the recorded material", height)
-		}
-		return k.finalizeAnchorPanelAudit(ctx, taskKey, audit, types.AnchorVerdictV1_ANCHOR_VERDICT_V1_NO_VERDICT,
-			types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_VERIFIER_PANEL,
-			"two panel rounds ended without a conclusion", height)
+		return k.finalizeAnchorPanelAudit(ctx, taskKey, audit, types.AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT,
+			types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_MATERIAL_UNAVAILABLE,
+			"panel members could not obtain the recorded material", height)
 	case anchorPanelStepReauditDone:
 		final, overturned, source := anchorReauditOutcome(audit.ProvisionalVerdict, result)
 		if overturned || len(round.Members) == 0 {
@@ -373,23 +356,11 @@ func (k Keeper) refundAnchorReauditFee(ctx context.Context, audit types.AnchorAu
 	return k.bankKeeper.SendCoinsFromModuleToAccount(ctx, shared.TaskChallengeEffectModuleName, sdk.AccAddress(opener), coins)
 }
 
-// takeAnchorPanelScan claims this block's candidate-pool scan for the sweep.
-func (k Keeper) takeAnchorPanelScan(ctx context.Context, height uint64) (bool, error) {
-	last, err := k.AnchorPanelLastScanHeight.Get(ctx)
-	if err != nil && !errIsNotFound(err) {
-		return false, err
-	}
-	if err == nil && last >= height {
-		return false, nil
-	}
-	return true, k.AnchorPanelLastScanHeight.Set(ctx, height)
-}
-
 // advanceAnchorPanel moves one task's panel audit as far as it can go at
-// height and schedules the next height it has to be looked at. inSweep allows
-// the step that scans the candidate pool. It never fails for a reason that
-// lies in the task's own rows: such a round is closed with no conclusion.
-func (k Keeper) advanceAnchorPanel(ctx context.Context, taskKey types.TaskKey, height uint64, inSweep bool) error {
+// height and schedules the next height it has to be looked at. It never fails
+// for a reason that lies in the task's own rows: such a round is closed with
+// no decision.
+func (k Keeper) advanceAnchorPanel(ctx context.Context, taskKey types.TaskKey, height uint64) error {
 	audit, err := k.AnchorAudit.Get(ctx, taskKey)
 	if err != nil {
 		if errIsNotFound(err) {
@@ -482,20 +453,6 @@ func (k Keeper) advanceAnchorPanel(ctx context.Context, taskKey types.TaskKey, h
 		err = k.expireAnchorLate(ctx, taskKey, &audit, height)
 	case len(audit.PanelRounds) == 0:
 		err = k.advanceAnchorWorkerDeadlines(ctx, taskKey, &audit, height)
-	case anchorPanelRetryPending(audit):
-		if !inSweep {
-			err = k.setAnchorPanelDue(ctx, taskKey, height)
-			break
-		}
-		granted, scanErr := k.takeAnchorPanelScan(ctx, height)
-		if scanErr != nil {
-			return scanErr
-		}
-		if !granted {
-			err = k.setAnchorPanelDue(ctx, taskKey, height+1)
-			break
-		}
-		err = k.openAnchorPanelRound(ctx, taskKey, &audit, types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_RETRY, height)
 	default:
 		if verdict, source, due := anchorPanelDueVerdict(audit, height); due {
 			err = k.finalizeAnchorPanelAudit(ctx, taskKey, &audit, verdict, source, "publication window ended without a re-audit", height)
@@ -530,7 +487,7 @@ func (k Keeper) processAnchorPanelDue(ctx context.Context, currentHeight, limit 
 		visited++
 		sdkCtx := sdk.UnwrapSDKContext(ctx)
 		cacheCtx, write := sdkCtx.CacheContext()
-		if err := k.advanceAnchorPanel(sdk.WrapSDKContext(cacheCtx), taskKey, currentHeight, true); err != nil {
+		if err := k.advanceAnchorPanel(sdk.WrapSDKContext(cacheCtx), taskKey, currentHeight); err != nil {
 			sdkCtx.Logger().Error("panel audit step failed; the task is left to its verdict deadline",
 				"task", fmt.Sprintf("%x", []byte(taskKey)), "err", err)
 			if err := removeDeadlineIndex(ctx, k.AnchorPanelDueIndex, taskKey, head.deadline); err != nil {

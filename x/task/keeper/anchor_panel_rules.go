@@ -26,11 +26,12 @@ const (
 	// anchorPanelStepProvisional: the round's PASS or REJECT becomes the
 	// provisional verdict and the publication period starts.
 	anchorPanelStepProvisional
-	// anchorPanelStepRetry: an initial round without a conclusion; the chain
-	// opens one retry round with other members.
-	anchorPanelStepRetry
-	// anchorPanelStepWorkerTimeout: the Worker's material was not obtainable, or
-	// two rounds in a row reached no conclusion.
+	// anchorPanelStepNoVerdict: the round reached no decision. An audit has
+	// one automatic panel round; members that do not respond are their own
+	// loss, so the audit ends without a verdict and the Worker is paid.
+	anchorPanelStepNoVerdict
+	// anchorPanelStepWorkerTimeout: the threshold of members could not obtain
+	// the Worker's material.
 	anchorPanelStepWorkerTimeout
 	// anchorPanelStepReauditDone: a re-audit round closed; anchorReauditOutcome
 	// gives the final verdict.
@@ -142,11 +143,8 @@ func anchorPanelStepAfter(kind types.AnchorPanelRoundKindV1, result types.Anchor
 		return anchorPanelStepProvisional, none
 	case types.AnchorVerdictV1_ANCHOR_VERDICT_V1_UNAVAILABLE:
 		return anchorPanelStepWorkerTimeout, types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_UNAVAILABLE
-	default: // inconclusive
-		if kind == types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_INITIAL {
-			return anchorPanelStepRetry, none
-		}
-		return anchorPanelStepWorkerTimeout, types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE
+	default: // no decision
+		return anchorPanelStepNoVerdict, types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE
 	}
 }
 

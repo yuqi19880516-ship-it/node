@@ -310,7 +310,7 @@ func TestPaidBatchIsNotTakenBack(t *testing.T) {
 	require.Equal(t, batchWorkerNet, f.credited(f.worker))
 }
 
-// Verifiers that stay silent, in both rounds, forfeit nothing and cost the
+// Verifiers that stay silent forfeit nothing and cost the
 // Worker nothing: the task ends without a verdict and its earnings are paid
 // with the batch.
 func TestSilentPanelsDoNotTouchTheBatch(t *testing.T) {
@@ -318,7 +318,7 @@ func TestSilentPanelsDoNotTouchTheBatch(t *testing.T) {
 	f.openAndProveSampled(t, f.audit)
 	f.reload(t)
 	audit := f.silence(t)
-	settlement, err := f.settleNow(t, audit.LateDeadlineHeight)
+	settlement, err := f.settleNow(t, audit.ResultHeight+1)
 	require.NoError(t, err)
 	f.requireAuditedPaid(t, settlement)
 	batch := f.batch(t, 0)

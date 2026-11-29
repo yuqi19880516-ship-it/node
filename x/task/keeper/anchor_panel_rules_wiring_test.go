@@ -237,9 +237,13 @@ func TestMissingPanelBeaconNeverFaultsTheWorker(t *testing.T) {
 	f.sweep(t, window.AssignmentDeadlineHeight)
 	audit := f.reload(t)
 	require.Equal(t, noVerdict, audit.PanelRounds[0].Result)
-	require.Len(t, audit.PanelRounds, 2)
-	require.Zero(t, audit.ResultHeight)
+	require.Len(t, audit.PanelRounds, 1)
+	require.Equal(t, noVerdict, audit.TaskVerdict, "the audit ends without a verdict")
+	require.NotZero(t, audit.ResultHeight)
 	require.Empty(t, *f.faults)
+	settlement, err := f.settleNow(t, audit.ResultHeight+1)
+	require.NoError(t, err)
+	f.requirePaidInFull(t, settlement)
 }
 
 // The sweep never returns an error for one task's broken rows: the task is
@@ -251,12 +255,14 @@ func TestPanelSweepSurvivesABrokenRow(t *testing.T) {
 	require.NoError(t, f.keeper.AnchorPanelSelection.Set(f.ctx, f.taskKey, internaltypes.AnchorPanelSelectionStoreState{
 		TaskId: f.taskID, PanelRound: 2, Window: []byte{0xff, 0xff, 0xff},
 	}))
-	require.Equal(t, uint64(2), f.sweep(t, due), "the broken round is closed, then its re-assignment is opened")
+	require.Equal(t, uint64(1), f.sweep(t, due), "the broken round is closed without a decision")
 	audit := f.reload(t)
 	require.Equal(t, noVerdict, audit.PanelRounds[0].Result)
-	require.Len(t, audit.PanelRounds, 2)
+	require.Len(t, audit.PanelRounds, 1)
+	require.Equal(t, noVerdict, audit.TaskVerdict)
 
 	// A due entry whose audit row is gone.
+	require.NoError(t, f.keeper.setAnchorPanelDue(f.ctx, f.taskKey, due+5))
 	require.NoError(t, f.keeper.AnchorAudit.Remove(f.ctx, f.taskKey))
 	visited, err := f.keeper.processAnchorPanelDue(f.at(int64(f.dueHeight(t))), f.dueHeight(t), 10)
 	require.NoError(t, err)
@@ -265,26 +271,28 @@ func TestPanelSweepSurvivesABrokenRow(t *testing.T) {
 	require.Error(t, err, "the orphaned entry is removed")
 }
 
-// EndBlock runs at most one candidate-pool scan per block: a second
-// re-assignment due in the same block waits for the next one.
-func TestPanelSweepScansThePoolOncePerBlock(t *testing.T) {
-	f := newAnchorPanelFixture(t, 4_000, 7)
+// An audit has exactly one automatic panel round. A round nobody answers ends
+// the audit without a verdict in the same visit: no second round is opened,
+// then or in any later block, and the Worker is paid.
+func TestNoSecondAutomaticRoundIsOpened(t *testing.T) {
+	f := newAnchorPanelFixture(t, 4_000, 9)
 	round := f.assign(t)
 	height := round.VoteDeadlineHeight + 1
-	granted, err := f.keeper.takeAnchorPanelScan(f.ctx, height)
-	require.NoError(t, err)
-	require.True(t, granted)
-	granted, err = f.keeper.takeAnchorPanelScan(f.ctx, height)
-	require.NoError(t, err)
-	require.False(t, granted)
-
-	// The block's scan is spent: the silent round is closed, its re-assignment waits.
-	require.Equal(t, uint64(2), f.sweep(t, height))
+	require.Equal(t, uint64(1), f.sweep(t, height))
 	audit := f.reload(t)
 	require.Len(t, audit.PanelRounds, 1)
-	require.Equal(t, height+1, f.dueHeight(t))
-	require.Equal(t, uint64(1), f.sweep(t, height+1))
-	require.Len(t, f.reload(t).PanelRounds, 2)
+	require.Equal(t, noVerdict, audit.PanelRounds[0].Result)
+	require.Equal(t, noVerdict, audit.TaskVerdict)
+	require.Equal(t, height, audit.ResultHeight)
+	for later := height + 1; later < height+200; later += 37 {
+		require.Zero(t, f.sweep(t, later), "nothing is left for the queue")
+	}
+	require.Len(t, f.reload(t).PanelRounds, 1, "six further eligible operators are not drawn")
+	f.requireNoPanelWork(t)
+	settlement, err := f.settleNow(t, height+1)
+	require.NoError(t, err)
+	f.requireAuditedPaid(t, settlement)
+	require.Empty(t, *f.faults)
 }
 
 // If the sweep never runs, settlement still reads the right outcome: a verdict
@@ -326,7 +334,7 @@ func TestPanelVerdictDeadlineCoversTheSchedule(t *testing.T) {
 	span, ok := f.params.AnchorPanelRoundSpanBlocks()
 	require.True(t, ok)
 	require.Equal(t, uint64(1+1+1+1)+panelVoteWindow+1, span)
-	want := f.audit.ProofDeadlineHeight + f.params.Verification.AnchorVerdictWindowBlocks + 3*span + panelPublication
+	want := f.audit.ProofDeadlineHeight + f.params.Verification.AnchorVerdictWindowBlocks + 2*span + panelPublication
 	require.Equal(t, want, f.audit.VerdictDeadlineHeight)
 }
 
@@ -363,7 +371,8 @@ func TestPanelIndexesAreRebuiltOnImport(t *testing.T) {
 	choosing.sweep(t, 500)
 	audit = choosing.reload(t)
 	require.Equal(t, noVerdict, audit.PanelRounds[0].Result)
-	require.Len(t, audit.PanelRounds, 2)
+	require.Len(t, audit.PanelRounds, 1)
+	require.Equal(t, noVerdict, audit.TaskVerdict, "the audit ends without a verdict; the Worker is paid")
 
 	published := newAnchorPanelFixture(t, 4_000, 7)
 	audit = published.publish(t, votePass)

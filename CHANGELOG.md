@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- **Consensus-breaking: one automatic panel round per audit.** The automatic
+  re-assignment of a panel round is removed. Three Verifiers are drawn once;
+  like a verification round of the logprob flow, the round is not repeated
+  when its members do not respond.
+  - A panel round that closes without a decision (fewer than
+    `anchor_panel_threshold` equal votes at the vote deadline or once every
+    member has voted, or no panel could be formed) ends the audit at once
+    without a verdict: the Worker is paid, not paused, not counted, not
+    slashed. `timeout_reason` records `PANEL_INCONCLUSIVE` for information;
+    no late window is opened for it. A drawn member that cast no vote by the
+    vote deadline has its miss and no seat fee, as before; a member that had
+    not voted when two equal votes decided the round early has no miss.
+  - The threshold of UNAVAILABLE votes still records the Worker's timeout and
+    opens the late-submission path with its one late round. The paid re-audit
+    is unchanged.
+  - Panel round numbers: 2 is the panel round; then at most one round on a
+    late submission and at most one re-audit (numbers 3 and 4 in the order
+    they are opened). The round kind `RETRY` of the wire contract is never
+    produced.
+  - The verdict deadline of a mode-2 audit is one round span shorter:
+    `proof deadline + anchor_verdict_window_blocks + 2 x round span +
+    anchor_publication_window_blocks`, plus `anchor_late_window_blocks + 1
+    round span` with late submission.
+  - Fees: a task pays at most two panel rounds from the user's budget (the
+    panel round and a late round). What is not spent returns to the user in
+    the task's refund.
+  - EndBlock no longer scans the candidate pool for a re-assignment; the
+    store prefix `anchor_panel_last_scan_height` is removed.
+  - After an import, a round that was still choosing its members ends the
+    audit without a verdict at the first block (the Worker is paid).
 - **Fix: a deactivated panel Verifier is shown and treated as such; an
   overturned vote earns no seat fee.**
   - `hub model-capability` reports `audit_capability = false` for an operator

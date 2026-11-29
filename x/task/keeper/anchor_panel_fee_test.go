@@ -77,16 +77,18 @@ func TestPaidPanelRoundsLeaveOutUndrawnAndReauditRounds(t *testing.T) {
 	require.Empty(t, anchorPanelPaidRounds(nil))
 }
 
-// An automatic re-assignment is a second paid round: the members of both
-// rounds that voted are paid, from what the user reserved.
-func TestReassignedRoundIsPaidAsWell(t *testing.T) {
+// The round a late submission opens is a second paid round: the members of
+// both rounds that voted are paid, from what the user reserved. A vote is
+// paid whatever its value, UNAVAILABLE included.
+func TestLateRoundIsPaidAsWell(t *testing.T) {
 	f := newBatchFixture(t, 4_000, 9)
 	f.openAndProveSampled(t, f.audit)
 	f.reload(t)
 	first := f.assign(t)
 	voteAt := first.AssignmentHeight + 1
-	f.castVotes(t, first, voteAt, votePass, voteReject, voteUnavailable)
-	f.sweep(t, voteAt)
+	f.castVotes(t, first, voteAt, voteUnavailable, voteUnavailable)
+	_, err := f.proveAt(voteAt+1, "p-again")
+	require.NoError(t, err)
 	second := f.assign(t)
 	f.castVotes(t, second, second.AssignmentHeight+1, votePass, votePass)
 	audit := f.reload(t)
@@ -94,13 +96,13 @@ func TestReassignedRoundIsPaidAsWell(t *testing.T) {
 	settlement, err := f.settleNow(t, audit.PublicationEndHeight+1)
 	require.NoError(t, err)
 	f.requireAuditedPaid(t, settlement)
-	require.Equal(t, uint32(5), settlement.VerifierPayoutCount)
-	for _, member := range first.Members {
-		require.Equal(t, batchSeatNet, f.credited(member), "every vote is paid, whatever its value")
-	}
+	require.Equal(t, uint32(4), settlement.VerifierPayoutCount)
+	require.Equal(t, batchSeatNet, f.credited(first.Members[0]))
+	require.Equal(t, batchSeatNet, f.credited(first.Members[1]))
+	require.Zero(t, f.credited(first.Members[2]))
 	require.Equal(t, batchSeatNet, f.credited(second.Members[1]))
 	require.Zero(t, f.credited(second.Members[2]))
-	// reserved = Worker gross + five seats + one unvoted seat + refund
+	// reserved = Worker gross + four seats + two unvoted seats + refund
 	require.Equal(t, shared.NewAmount(f.reserved-batchGross-2*batchRoundFee), settlement.RefundAmount)
 }
 

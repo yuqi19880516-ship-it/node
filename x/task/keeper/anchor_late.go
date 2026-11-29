@@ -18,18 +18,16 @@ import (
 // to submit its proof again when a panel could not obtain the material). The
 // late proof opens one more panel round, which decides like any other.
 //
-// What a timeout costs depends on whose omission it is:
+// A timeout is always an omission of the Worker itself: the opening deadline
+// or the proof deadline was missed, or the threshold of a panel cast
+// UNAVAILABLE on the material it recorded. The Worker is paused for dispatch
+// until its late submission, the timeout is counted in its rolling ledger, and
+// without a late submission by the late deadline the audit ends as LATE
+// EXPIRED (not paid, the timeout slash, no jail).
 //
-//   - opening deadline missed, proof deadline missed, or the threshold of a
-//     panel cast UNAVAILABLE: the Worker's. It is paused for dispatch until
-//     its late submission, the timeout is counted in its rolling ledger, and
-//     without a late submission by the late deadline the audit ends as LATE
-//     EXPIRED (not paid, the timeout slash, no jail).
-//   - two panel rounds without a conclusion: nobody's that the chain can name.
-//     The Worker is not paused and nothing is counted. It may submit its proof
-//     again to have another panel drawn; if it does not, or that panel reaches
-//     no conclusion either, the audit ends without a verdict (paid, nobody
-//     slashed). An absent vote never costs the Worker anything.
+// A panel round that reaches no decision is not a timeout. It ends the audit
+// without a verdict at once (anchor_panel.go): the Worker is paid, not paused,
+// not counted. An absent vote never costs the Worker anything.
 //
 // A task has one late attempt and one late deadline, fixed at its first
 // timeout.
@@ -45,18 +43,6 @@ const (
 	// outstanding than this stays paused until the count falls under it.
 	anchorLatePauseScanLimit = 64
 )
-
-// anchorTimeoutIsWorkers reports a timeout reason that names an omission of
-// the Worker itself.
-func anchorTimeoutIsWorkers(reason types.AnchorTimeoutReasonV1) bool {
-	switch reason {
-	case types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_OPENING_DEADLINE,
-		types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PROOF_DEADLINE,
-		types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_UNAVAILABLE:
-		return true
-	}
-	return false
-}
 
 // anchorLateAttemptUsed reports whether the audit's one late panel round was
 // already opened.
@@ -78,8 +64,7 @@ func anchorLateSubmissionOpen(state types.AnchorAuditState, height uint64) bool 
 
 // anchorLateDueVerdict is the verdict an audit waiting for a late submission
 // has reached at height without it being recorded yet: at the late deadline
-// the Worker's own omission ends as LATE EXPIRED, anything else without a
-// verdict. Settlement and the sweep both read it.
+// it ends as LATE EXPIRED. Settlement and the sweep both read it.
 func anchorLateDueVerdict(state types.AnchorAuditState, height uint64) (types.AnchorVerdictV1, types.AnchorResultSourceV1, string, bool) {
 	if state.ResultHeight != 0 || state.LateState != lateStateAwaiting || height < state.LateDeadlineHeight {
 		return 0, 0, "", false
@@ -87,12 +72,8 @@ func anchorLateDueVerdict(state types.AnchorAuditState, height uint64) (types.An
 	if _, open := anchorPanelOpenRound(state); open {
 		return 0, 0, "", false
 	}
-	if anchorTimeoutIsWorkers(state.TimeoutReason) {
-		return types.AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT, types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_LATE_EXPIRED,
-			"the Worker made no retrievable late submission before the late deadline", true
-	}
-	return types.AnchorVerdictV1_ANCHOR_VERDICT_V1_NO_VERDICT, types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_VERIFIER_PANEL,
-		"the Verifier panels reached no conclusion", true
+	return types.AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT, types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_LATE_EXPIRED,
+		"the Worker made no retrievable late submission before the late deadline", true
 }
 
 // countAnchorWorkerTimeout records a timeout of the Worker's own in its
@@ -148,8 +129,7 @@ func (k Keeper) countAnchorWorkerTimeout(ctx context.Context, worker string, hei
 }
 
 // refreshAnchorLatePause sets the Worker's late-submission pause to what its
-// audits say: paused while any of them waits for a late submission after an
-// omission of the Worker's own. The audit being changed by the caller is
+// audits say: paused while any of them waits for a late submission. The audit being changed by the caller is
 // passed with its new answer, since its row is not stored yet.
 func (k Keeper) refreshAnchorLatePause(ctx context.Context, worker string, taskKey types.TaskKey, taskID []byte, selfWaiting bool) error {
 	raw, err := k.sessionAddressToStore("worker_operator_address", worker)
@@ -178,7 +158,7 @@ func (k Keeper) refreshAnchorLatePause(ctx context.Context, worker string, taskK
 				continue
 			}
 			if audit, err := k.AnchorAudit.Get(ctx, other); err == nil &&
-				audit.ResultHeight == 0 && audit.LateState == lateStateAwaiting && anchorTimeoutIsWorkers(audit.TimeoutReason) {
+				audit.ResultHeight == 0 && audit.LateState == lateStateAwaiting {
 				waiting = true
 			}
 		}
@@ -248,33 +228,24 @@ func (k Keeper) recordAnchorWorkerTimeout(
 		audit.TimeoutRecordedHeight = height
 	}
 	audit.TimeoutReason = reason
-	workers := anchorTimeoutIsWorkers(reason)
 	event := &types.EventAnchorWorkerTimeout{
 		TaskId: append([]byte(nil), audit.TaskId...), WorkerOperatorAddress: audit.WinnerWorker, Reason: reason,
 	}
-	if workers {
-		count, repeat, err := k.countAnchorWorkerTimeout(ctx, audit.WinnerWorker, height, params)
-		if err != nil {
+	count, repeat, err := k.countAnchorWorkerTimeout(ctx, audit.WinnerWorker, height, params)
+	if err != nil {
+		return false, err
+	}
+	event.PeriodsInWindow, event.Slashed = count, repeat
+	if repeat {
+		// The timeout that takes the Worker past its free count is not
+		// open to late submission: it ends here as a missed deadline, and
+		// the task's settlement applies the timeout fault once.
+		if err := emitTypedEvent(ctx, event); err != nil {
 			return false, err
 		}
-		event.PeriodsInWindow, event.Slashed = count, repeat
-		if repeat {
-			// The timeout that takes the Worker past its free count is not
-			// open to late submission: it ends here as a missed deadline, and
-			// the task's settlement applies the timeout fault once.
-			if err := emitTypedEvent(ctx, event); err != nil {
-				return false, err
-			}
-			return true, k.finalizeAnchorPanelAudit(ctx, taskKey, audit, types.AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT,
-				types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_TIMEOUT,
-				"repeated Worker timeouts inside the rolling window", height)
-		}
-	}
-	if !first && !workers {
-		// The late panel reached no conclusion either. Nothing more can be
-		// asked of the Worker.
-		return true, k.finalizeAnchorPanelAudit(ctx, taskKey, audit, types.AnchorVerdictV1_ANCHOR_VERDICT_V1_NO_VERDICT,
-			types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_VERIFIER_PANEL, "the Verifier panels reached no conclusion", height)
+		return true, k.finalizeAnchorPanelAudit(ctx, taskKey, audit, types.AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT,
+			types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_TIMEOUT,
+			"repeated Worker timeouts inside the rolling window", height)
 	}
 	audit.LateState = lateStateAwaiting
 	audit.LateDeadlineHeight = deadline
@@ -285,10 +256,8 @@ func (k Keeper) recordAnchorWorkerTimeout(
 	if err := k.setWorkerLateIndex(ctx, audit.WinnerWorker, taskKey, true); err != nil {
 		return false, err
 	}
-	if workers {
-		if err := k.refreshAnchorLatePause(ctx, audit.WinnerWorker, taskKey, audit.TaskId, true); err != nil {
-			return false, err
-		}
+	if err := k.refreshAnchorLatePause(ctx, audit.WinnerWorker, taskKey, audit.TaskId, true); err != nil {
+		return false, err
 	}
 	return true, k.setAnchorPanelDue(ctx, taskKey, deadline)
 }

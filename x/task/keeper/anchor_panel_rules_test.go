@@ -102,7 +102,6 @@ func TestPanelRoundResultNeverLetsAMinorityOrABadShapeDecide(t *testing.T) {
 
 func TestPanelStepAfterEachRoundKindAndResult(t *testing.T) {
 	initial := types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_INITIAL
-	retry := types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_RETRY
 	reaudit := types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_REAUDIT
 	unavailable := types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_UNAVAILABLE
 	inconclusive := types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE
@@ -117,11 +116,7 @@ func TestPanelStepAfterEachRoundKindAndResult(t *testing.T) {
 		{initial, pvPass, anchorPanelStepProvisional, none},
 		{initial, pvReject, anchorPanelStepProvisional, none},
 		{initial, pvUnavai, anchorPanelStepWorkerTimeout, unavailable},
-		{initial, pvInconc, anchorPanelStepRetry, none},
-		{retry, pvPass, anchorPanelStepProvisional, none},
-		{retry, pvReject, anchorPanelStepProvisional, none},
-		{retry, pvUnavai, anchorPanelStepWorkerTimeout, unavailable},
-		{retry, pvInconc, anchorPanelStepWorkerTimeout, inconclusive},
+		{initial, pvInconc, anchorPanelStepNoVerdict, inconclusive},
 		{reaudit, pvNone, anchorPanelStepNone, none},
 		{reaudit, pvPass, anchorPanelStepReauditDone, none},
 		{reaudit, pvReject, anchorPanelStepReauditDone, none},

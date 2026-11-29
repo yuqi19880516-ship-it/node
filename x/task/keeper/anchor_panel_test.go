@@ -76,53 +76,42 @@ func TestPanelRejectSlashesTheWorkerOnce(t *testing.T) {
 	f.requireNoPanelWork(t)
 }
 
-// One vote each way is no conclusion: the chain draws a second panel from
-// other operators, once, and that panel decides.
-func TestPanelWithoutConclusionIsReassignedOnceToOtherMembers(t *testing.T) {
+// Three members, three different votes: no two are equal, so the round has
+// no decision. There is one automatic panel round: the audit ends at once
+// without a verdict, the Worker is paid and nobody is slashed. Every vote
+// that was cast is still paid its seat.
+func TestPanelWithoutADecisionEndsTheAuditWithoutAVerdict(t *testing.T) {
 	f := newAnchorPanelFixture(t, 4_000, 7)
-	first := f.assign(t)
-	voteAt := first.AssignmentHeight + 1
-	response := f.castVotes(t, first, voteAt, votePass, voteReject, voteUnavailable)
+	round := f.assign(t)
+	voteAt := round.AssignmentHeight + 1
+	response := f.castVotes(t, round, voteAt, votePass, voteReject, voteUnavailable)
 	require.True(t, response.RoundClosed, "three votes with no two equal close the round at once")
 	require.Equal(t, noVerdict, response.RoundResult)
 	audit := f.reload(t)
-	require.Len(t, audit.PanelRounds, 1, "the re-assignment is opened by the sweep, not by the vote")
-	require.Zero(t, audit.ResultHeight)
-
-	require.Equal(t, uint64(1), f.sweep(t, voteAt))
-	audit = f.reload(t)
-	require.Len(t, audit.PanelRounds, 2)
-	second := audit.PanelRounds[1]
-	require.Equal(t, uint32(3), second.PanelRound)
-	require.Equal(t, types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_RETRY, second.Kind)
-	second = f.assign(t)
-	for _, member := range second.Members {
-		require.NotContains(t, first.Members, member, "a re-assigned panel has no member of the first one")
-	}
-	f.castVotes(t, second, second.AssignmentHeight+1, votePass, votePass)
-	audit = f.reload(t)
-	require.Equal(t, votePass, audit.ProvisionalVerdict)
-	f.sweep(t, audit.PublicationEndHeight)
-	settlement, err := f.settleNow(t, audit.PublicationEndHeight+1)
+	require.Len(t, audit.PanelRounds, 1)
+	require.Equal(t, noVerdict, audit.TaskVerdict)
+	require.Equal(t, types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_VERIFIER_PANEL, audit.ResultSource)
+	require.Equal(t, voteAt, audit.ResultHeight)
+	require.Zero(t, audit.ProvisionalHeight, "nothing is published: there is no verdict to re-audit")
+	require.Zero(t, f.sweep(t, voteAt+1), "no further round is opened")
+	f.requireNoPanelWork(t)
+	settlement, err := f.settleNow(t, voteAt+1)
 	require.NoError(t, err)
 	f.requireAuditedPaid(t, settlement)
 	require.Empty(t, *f.faults)
 }
 
-// No member of either panel votes. Silence says nothing about the Worker: the
-// audit ends without a verdict, the Worker is paid and not slashed.
+// No member of the panel votes. Silence says nothing about the Worker: when
+// the vote deadline has passed the audit ends without a verdict, the Worker
+// is paid and not slashed.
 func TestSilentPanelsNeverCostTheWorker(t *testing.T) {
 	f := newAnchorPanelFixture(t, 4_000, 7)
-	first := f.assign(t)
-	require.Zero(t, f.sweep(t, first.VoteDeadlineHeight), "the round is open through its deadline height")
-	// One visit closes the silent round, the next opens its re-assignment.
-	require.Equal(t, uint64(2), f.sweep(t, first.VoteDeadlineHeight+1))
+	round := f.assign(t)
+	require.Zero(t, f.sweep(t, round.VoteDeadlineHeight), "the round is open through its deadline height")
+	require.Equal(t, uint64(1), f.sweep(t, round.VoteDeadlineHeight+1))
 	audit := f.reload(t)
+	require.Len(t, audit.PanelRounds, 1)
 	require.Equal(t, noVerdict, audit.PanelRounds[0].Result)
-	require.Len(t, audit.PanelRounds, 2)
-	second := f.assign(t)
-	require.Equal(t, uint64(1), f.sweep(t, second.VoteDeadlineHeight+1))
-	audit = f.reload(t)
 	require.Equal(t, noVerdict, audit.TaskVerdict)
 	require.Equal(t, types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_VERIFIER_PANEL, audit.ResultSource)
 	require.Equal(t, types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE, audit.TimeoutReason)
@@ -166,8 +155,9 @@ func TestOneUnavailableVoteIsNotAConclusion(t *testing.T) {
 	f.sweep(t, round.VoteDeadlineHeight+1)
 	audit := f.reload(t)
 	require.Equal(t, noVerdict, audit.PanelRounds[0].Result)
-	require.Zero(t, audit.ResultHeight)
-	require.Len(t, audit.PanelRounds, 2, "no conclusion leads to the re-assignment, never to a fault")
+	require.Len(t, audit.PanelRounds, 1)
+	require.Equal(t, noVerdict, audit.TaskVerdict, "no decision ends the audit without a verdict, never with a fault")
+	require.Zero(t, audit.LateState, "one UNAVAILABLE vote is not the Worker's timeout")
 	require.Empty(t, *f.faults)
 }
 
@@ -295,8 +285,8 @@ func TestReauditWithoutAPanelReturnsTheFee(t *testing.T) {
 	f.requireNoPanelWork(t)
 }
 
-// Fewer eligible operators than seats: no panel can be formed in either round
-// and the audit ends without a verdict. The Worker is paid.
+// Fewer eligible operators than seats: no panel can be formed and the audit
+// ends without a verdict in the proof transaction. The Worker is paid.
 func TestTooFewEligibleOperatorsEndsWithoutAVerdict(t *testing.T) {
 	f := newAnchorPanelFixtureBeforeProof(t, 4_000, 5)
 	for _, operator := range f.candidates[:3] {
@@ -307,10 +297,8 @@ func TestTooFewEligibleOperatorsEndsWithoutAVerdict(t *testing.T) {
 	require.Len(t, audit.PanelRounds, 1)
 	require.Equal(t, noVerdict, audit.PanelRounds[0].Result, "two eligible operators cannot seat three")
 	require.Equal(t, audit.WorkerProofHeight, audit.PanelRounds[0].ClosedHeight)
-	f.sweep(t, audit.WorkerProofHeight)
-	audit = f.reload(t)
-	require.Len(t, audit.PanelRounds, 2)
 	require.Equal(t, noVerdict, audit.TaskVerdict)
+	require.Equal(t, audit.WorkerProofHeight, audit.ResultHeight)
 	settlement, err := f.settleNow(t, audit.ResultHeight+1)
 	require.NoError(t, err)
 	f.requirePaidInFull(t, settlement)
@@ -412,8 +400,8 @@ func TestPanelHandraiseRules(t *testing.T) {
 	}
 }
 
-// Fewer hand-raises than seats: no panel is drawn and the round ends with no
-// conclusion.
+// Fewer hand-raises than seats: no panel is drawn and the audit ends without
+// a verdict.
 func TestTooFewHandraisesEndTheRoundWithoutAConclusion(t *testing.T) {
 	f := newAnchorPanelFixture(t, 4_000, 7)
 	selection := f.selection(t)
@@ -428,7 +416,8 @@ func TestTooFewHandraisesEndTheRoundWithoutAConclusion(t *testing.T) {
 	audit := f.reload(t)
 	require.Equal(t, noVerdict, audit.PanelRounds[0].Result)
 	require.Empty(t, audit.PanelRounds[0].Members)
-	require.Len(t, audit.PanelRounds, 2, "the re-assignment follows")
+	require.Len(t, audit.PanelRounds, 1)
+	require.Equal(t, noVerdict, audit.TaskVerdict)
 	for operator, count := range f.hubState.duties {
 		require.Zerof(t, count, "duty of %s released when the round closed", operator)
 	}

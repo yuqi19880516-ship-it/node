@@ -278,36 +278,34 @@ func TestSecondUnavailablePanelLeadsToLateExpired(t *testing.T) {
 	require.False(t, f.workerPaused())
 }
 
-// silence takes a proved audit through two panel rounds in which nobody votes.
+// silence takes a proved audit through its panel round with no member
+// voting: the audit ends without a verdict.
 func (f *anchorPanelFixture) silence(t *testing.T) types.AnchorAuditState {
 	t.Helper()
-	first := f.assign(t)
-	require.Equal(t, uint64(2), f.sweep(t, first.VoteDeadlineHeight+1))
-	second := f.assign(t)
-	require.Equal(t, uint64(1), f.sweep(t, second.VoteDeadlineHeight+1))
+	round := f.assign(t)
+	require.Zero(t, f.sweep(t, round.VoteDeadlineHeight), "the round is open through its deadline height")
+	require.Equal(t, uint64(1), f.sweep(t, round.VoteDeadlineHeight+1))
 	audit := f.reload(t)
-	require.Equal(t, reasonInconclusive, audit.TimeoutReason)
+	require.Equal(t, noVerdict, audit.TaskVerdict)
+	require.Equal(t, sourcePanel, audit.ResultSource)
+	require.Equal(t, round.VoteDeadlineHeight+1, audit.ResultHeight)
+	require.Len(t, audit.PanelRounds, 1)
 	return audit
 }
 
 // Verifiers that stay silent cost the Worker nothing, with late submission on
-// as without it: no pause, no ledger entry, no fault. If the Worker does
-// nothing the audit ends without a verdict at the late deadline and it is
-// paid.
+// as without it: the audit ends without a verdict when the round's vote
+// deadline has passed. No pause, no ledger entry, no late window, no fault;
+// the Worker is paid.
 func TestSilentPanelsWithALateWindowNeverCostTheWorker(t *testing.T) {
 	f := newProvedAnchorLateFixture(t, 4_000, 12)
 	audit := f.silence(t)
-	require.Zero(t, audit.ResultHeight)
-	require.Equal(t, lateStateAwaiting, audit.LateState)
+	require.Zero(t, audit.LateState, "silence is not a timeout: nothing waits for the Worker")
+	require.Zero(t, audit.LateDeadlineHeight)
 	require.False(t, f.workerPaused(), "silence of Verifiers never pauses the Worker")
 	_, counted := f.ledger(t)
 	require.False(t, counted, "and is never counted against it")
-	require.Len(t, f.lateList(t), 1)
-
-	require.Equal(t, uint64(1), f.sweep(t, audit.LateDeadlineHeight))
-	audit = f.reload(t)
-	require.Equal(t, noVerdict, audit.TaskVerdict)
-	require.Equal(t, sourcePanel, audit.ResultSource)
+	require.Empty(t, f.lateList(t))
 	settlement, err := f.settleNow(t, audit.ResultHeight+1)
 	require.NoError(t, err)
 	f.requireAuditedPaid(t, settlement)
@@ -315,32 +313,28 @@ func TestSilentPanelsWithALateWindowNeverCostTheWorker(t *testing.T) {
 	f.requireNoPanelWork(t)
 }
 
-// After two silent rounds the Worker may record its proof again to have one
-// more panel drawn. If that panel is silent too the audit ends at once without
-// a verdict; and so it does when settlement runs before any sweep.
+// The round a late submission opens is the last automatic one too: if nobody
+// votes in it the audit ends without a verdict and the Worker is paid. The
+// timeout that led to the late submission stays counted.
 func TestSilentLatePanelEndsWithoutAVerdict(t *testing.T) {
-	f := newProvedAnchorLateFixture(t, 4_000, 12)
-	audit := f.silence(t)
-	_, err := f.proveAt(audit.TimeoutRecordedHeight+1, "p-again")
+	f := newAnchorLateFixture(t, 4_000, 12)
+	recorded := f.timeOutTheProof(t)
+	_, err := f.proveAt(recorded+1, "p")
 	require.NoError(t, err)
-	third := f.assign(t)
-	require.Equal(t, uint32(1), third.Attempt)
-	require.Equal(t, uint64(1), f.sweep(t, third.VoteDeadlineHeight+1))
-	audit = f.reload(t)
+	late := f.assign(t)
+	require.Equal(t, uint32(1), late.Attempt)
+	require.Equal(t, uint64(1), f.sweep(t, late.VoteDeadlineHeight+1))
+	audit := f.reload(t)
 	require.Equal(t, noVerdict, audit.TaskVerdict)
 	require.Equal(t, sourcePanel, audit.ResultSource)
-	require.Len(t, audit.PanelRounds, 3, "a round on a late submission is not re-assigned")
+	require.Len(t, audit.PanelRounds, 1, "no further round is opened")
+	require.False(t, f.workerPaused())
 	settlement, err := f.settleNow(t, audit.ResultHeight+1)
 	require.NoError(t, err)
 	f.requireAuditedPaid(t, settlement)
 	require.Empty(t, *f.faults)
-
-	g := newProvedAnchorLateFixture(t, 4_000, 12)
-	audit = g.silence(t)
-	settlement, err = g.settleNow(t, audit.LateDeadlineHeight)
-	require.NoError(t, err)
-	g.requireAuditedPaid(t, settlement)
-	require.Empty(t, *g.faults)
+	_, counted := f.ledger(t)
+	require.True(t, counted)
 }
 
 // A late submission that no panel can be formed for is not the Worker's loss:
@@ -443,7 +437,7 @@ func TestTimeoutPastTheFreeCountEndsAtOnce(t *testing.T) {
 }
 
 // The pause is held by every audit of the Worker that waits for a late
-// submission after an omission of its own, and ends with the last of them.
+// submission, and ends with the last of them.
 func TestPauseEndsWithTheLastOutstandingLateSubmission(t *testing.T) {
 	f := newAnchorLateFixture(t, 4_000, 6)
 	recorded := f.timeOutTheProof(t)
@@ -461,8 +455,8 @@ func TestPauseEndsWithTheLastOutstandingLateSubmission(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, f.workerPaused(), "another audit of the Worker still waits")
 
-	// The other audit waits after silent panels only: that never holds a pause.
-	other.TimeoutReason = reasonInconclusive
+	// The other audit becomes final: nothing holds the pause any more.
+	other.ResultHeight = recorded + 2
 	require.NoError(t, f.keeper.AnchorAudit.Set(f.ctx, otherKey, other))
 	require.NoError(t, f.keeper.refreshAnchorLatePause(f.ctx, f.worker, f.taskKey, f.taskID, false))
 	require.False(t, f.workerPaused())
@@ -516,7 +510,7 @@ func TestVerdictDeadlineCoversTheLateWindow(t *testing.T) {
 	f := newAnchorLateFixture(t, 4_000, 6)
 	span, ok := f.params.AnchorPanelRoundSpanBlocks()
 	require.True(t, ok)
-	want := f.audit.ProofDeadlineHeight + f.params.Verification.AnchorVerdictWindowBlocks + 4*span + panelPublication + lateWindow
+	want := f.audit.ProofDeadlineHeight + f.params.Verification.AnchorVerdictWindowBlocks + 3*span + panelPublication + lateWindow
 	require.Equal(t, want, f.audit.VerdictDeadlineHeight)
 }
 
@@ -561,6 +555,7 @@ func TestMissingBeaconOrLostRowInALateRoundPaysTheWorker(t *testing.T) {
 		audit := f.reload(t)
 		require.Equal(t, noVerdict, audit.TaskVerdict)
 		require.Equal(t, sourcePanel, audit.ResultSource)
+		require.Equal(t, reasonInconclusive, audit.TimeoutReason)
 		require.NotZero(t, audit.ResultHeight)
 		require.False(t, f.workerPaused())
 		settlement, err := f.settleNow(t, audit.ResultHeight+1)
