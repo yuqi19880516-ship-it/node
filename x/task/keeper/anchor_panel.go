@@ -18,7 +18,7 @@ import (
 //	proof recorded ─► round 2 (the panel round) ─► PASS / REJECT ─► provisional verdict
 //	                    │                                             │ publication window
 //	                    ├─ no decision ─► ends without a verdict      ├─ nobody asks ─► final
-//	                    │   (Worker paid)                             └─ re-audit (other members)
+//	                    │   (task refunded)                           └─ re-audit (other members)
 //	                    └─ threshold UNAVAILABLE ─► Worker timeout:        ├─ opposite decision ─► that one is final
 //	                         late submission ─► one late round             └─ anything else ─► provisional stands
 //

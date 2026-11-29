@@ -29,10 +29,19 @@ import (
 //
 // The re-audit is paid from the fee its opener put up, outside the plan.
 
+// anchorPanelWithoutDecision reports a Verifier-panel audit that ended
+// without a verdict: no decision in its round, no panel that could be formed,
+// or a schedule that ran out. Its task is settled like a verification round
+// without consensus: failed without a fault, nobody paid, the user refunded.
+func anchorPanelWithoutDecision(anchor *types.AnchorAuditState) bool {
+	return anchor != nil && isAnchorPanelAudit(*anchor) && anchor.TaskVerdict == types.AnchorVerdictV1_ANCHOR_VERDICT_V1_NO_VERDICT
+}
+
 // anchorPanelPaidRounds lists the rounds of an audit that are paid from the
 // task: drawn, closed, and not the re-audit.
 func anchorPanelPaidRounds(anchor *types.AnchorAuditState) []types.AnchorPanelRoundState {
-	if anchor == nil || !isAnchorPanelAudit(*anchor) {
+	if anchor == nil || !isAnchorPanelAudit(*anchor) || anchorPanelWithoutDecision(anchor) {
+		// An audit that reached no decision pays nobody.
 		return nil
 	}
 	var rounds []types.AnchorPanelRoundState

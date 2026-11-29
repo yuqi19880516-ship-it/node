@@ -26,8 +26,8 @@ import (
 // EXPIRED (not paid, the timeout slash, no jail).
 //
 // A panel round that reaches no decision is not a timeout. It ends the audit
-// without a verdict at once (anchor_panel.go): the Worker is paid, not paused,
-// not counted. An absent vote never costs the Worker anything.
+// without a verdict at once (anchor_panel.go): the task is refunded, and the
+// Worker is not penalised, not paused, not counted. An absent vote never costs the Worker anything.
 //
 // A task has one late attempt and one late deadline, fixed at its first
 // timeout.

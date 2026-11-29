@@ -334,6 +334,14 @@ func (k Keeper) loadSettlementInputs(ctx context.Context, taskKey types.TaskKey,
 		effectiveResult.FailureClass = types.TaskFailureClass_TASK_FAILURE_CLASS_WORKER_EVIDENCE_FAULT
 	}
 
+	if anchorPanelWithoutDecision(anchor) && effectiveResult.Verdict == types.TaskVerdict_TASK_VERDICT_PASS {
+		// The panel reached no decision. As for a verification round without
+		// consensus, the task is not verified: it fails without a fault, nobody
+		// is paid for it and the user is refunded.
+		effectiveResult.Verdict = types.TaskVerdict_TASK_VERDICT_NO_CONSENSUS
+		effectiveResult.FailureClass = types.TaskFailureClass_TASK_FAILURE_CLASS_INSUFFICIENT_VERIFIER
+	}
+
 	dutyBuilder, err := k.settlementDutyBuilder(ctx, selection, round1Assignment, height)
 	if err != nil {
 		return settlementInputs{}, err

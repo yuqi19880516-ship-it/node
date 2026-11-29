@@ -78,8 +78,8 @@ func TestPanelRejectSlashesTheWorkerOnce(t *testing.T) {
 
 // Three members, three different votes: no two are equal, so the round has
 // no decision. There is one automatic panel round: the audit ends at once
-// without a verdict, the Worker is paid and nobody is slashed. Every vote
-// that was cast is still paid its seat.
+// without a verdict, the task is settled as unverified (refunded, nobody
+// paid) and nobody is slashed.
 func TestPanelWithoutADecisionEndsTheAuditWithoutAVerdict(t *testing.T) {
 	f := newAnchorPanelFixture(t, 4_000, 7)
 	round := f.assign(t)
@@ -97,14 +97,14 @@ func TestPanelWithoutADecisionEndsTheAuditWithoutAVerdict(t *testing.T) {
 	f.requireNoPanelWork(t)
 	settlement, err := f.settleNow(t, voteAt+1)
 	require.NoError(t, err)
-	f.requireAuditedPaid(t, settlement)
+	f.requireUnverifiedRefunded(t, settlement)
 	require.Empty(t, *f.faults)
 }
 
 // No member of the panel votes. Silence says nothing about the Worker: when
-// the vote deadline has passed the audit ends without a verdict, the Worker
-// is paid and not slashed.
-func TestSilentPanelsNeverCostTheWorker(t *testing.T) {
+// the vote deadline has passed the audit ends without a verdict: the task is
+// refunded, nobody is paid, and the Worker is not penalised.
+func TestSilentPanelEndsUnverifiedWithoutAFault(t *testing.T) {
 	f := newAnchorPanelFixture(t, 4_000, 7)
 	round := f.assign(t)
 	require.Zero(t, f.sweep(t, round.VoteDeadlineHeight), "the round is open through its deadline height")
@@ -120,7 +120,7 @@ func TestSilentPanelsNeverCostTheWorker(t *testing.T) {
 	f.requireNoPanelWork(t)
 	settlement, err := f.settleNow(t, audit.ResultHeight+1)
 	require.NoError(t, err)
-	f.requireAuditedPaid(t, settlement)
+	f.requireUnverifiedRefunded(t, settlement)
 	require.Empty(t, *f.faults)
 }
 
@@ -286,7 +286,7 @@ func TestReauditWithoutAPanelReturnsTheFee(t *testing.T) {
 }
 
 // Fewer eligible operators than seats: no panel can be formed and the audit
-// ends without a verdict in the proof transaction. The Worker is paid.
+// ends without a verdict in the proof transaction. The task is refunded.
 func TestTooFewEligibleOperatorsEndsWithoutAVerdict(t *testing.T) {
 	f := newAnchorPanelFixtureBeforeProof(t, 4_000, 5)
 	for _, operator := range f.candidates[:3] {
@@ -301,7 +301,7 @@ func TestTooFewEligibleOperatorsEndsWithoutAVerdict(t *testing.T) {
 	require.Equal(t, audit.WorkerProofHeight, audit.ResultHeight)
 	settlement, err := f.settleNow(t, audit.ResultHeight+1)
 	require.NoError(t, err)
-	f.requirePaidInFull(t, settlement)
+	f.requireUnverifiedRefunded(t, settlement)
 	require.Empty(t, *f.faults)
 	f.requireNoPanelWork(t)
 }

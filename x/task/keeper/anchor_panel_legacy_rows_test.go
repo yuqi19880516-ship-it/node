@@ -14,11 +14,11 @@ import (
 func (f *legacyHandraiseFixture) requireNoPanelRows(t *testing.T) {
 	t.Helper()
 	prefixes := map[string][]byte{
-		"AnchorPanelSelection":      types.AnchorPanelSelectionKey.Bytes(),
-		"AnchorPanelDueIndex":       types.AnchorPanelDueIndexKey.Bytes(),
-		"AnchorPanelDueHeight":      types.AnchorPanelDueHeightKey.Bytes(),
-		"AnchorPanelMemberIndex":    types.AnchorPanelMemberIndexKey.Bytes(),
-		"AnchorUnderReviewIndex":    types.AnchorUnderReviewIndexKey.Bytes(),
+		"AnchorPanelSelection":   types.AnchorPanelSelectionKey.Bytes(),
+		"AnchorPanelDueIndex":    types.AnchorPanelDueIndexKey.Bytes(),
+		"AnchorPanelDueHeight":   types.AnchorPanelDueHeightKey.Bytes(),
+		"AnchorPanelMemberIndex": types.AnchorPanelMemberIndexKey.Bytes(),
+		"AnchorUnderReviewIndex": types.AnchorUnderReviewIndexKey.Bytes(),
 	}
 	for _, row := range f.storeRows(t) {
 		for name, prefix := range prefixes {

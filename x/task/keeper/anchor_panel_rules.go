@@ -28,7 +28,8 @@ const (
 	anchorPanelStepProvisional
 	// anchorPanelStepNoVerdict: the round reached no decision. An audit has
 	// one automatic panel round; members that do not respond are their own
-	// loss, so the audit ends without a verdict and the Worker is paid.
+	// loss, so the audit ends without a verdict. Its task is settled like a
+	// verification round without consensus: refunded, nobody paid, no fault.
 	anchorPanelStepNoVerdict
 	// anchorPanelStepWorkerTimeout: the threshold of members could not obtain
 	// the Worker's material.

@@ -9,8 +9,13 @@
   - A panel round that closes without a decision (fewer than
     `anchor_panel_threshold` equal votes at the vote deadline or once every
     member has voted, or no panel could be formed) ends the audit at once
-    without a verdict: the Worker is paid, not paused, not counted, not
-    slashed. `timeout_reason` records `PANEL_INCONCLUSIVE` for information;
+    without a verdict. The task is then settled like a verification round
+    without consensus: it fails with class `INSUFFICIENT_VERIFIER`, the Worker
+    and the panel members are paid nothing, the user is refunded, and the
+    Worker is not penalised, not paused and not counted. The same holds for
+    every other end of a mode-2 audit without a verdict (no panel for a late
+    submission, a schedule that ran out, a two-step draw the chain could not
+    make). `timeout_reason` records `PANEL_INCONCLUSIVE` for information;
     no late window is opened for it. A drawn member that cast no vote by the
     vote deadline has its miss and no seat fee, as before; a member that had
     not voted when two equal votes decided the round early has no miss.
@@ -31,7 +36,7 @@
   - EndBlock no longer scans the candidate pool for a re-assignment; the
     store prefix `anchor_panel_last_scan_height` is removed.
   - After an import, a round that was still choosing its members ends the
-    audit without a verdict at the first block (the Worker is paid).
+    audit without a verdict at the first block (the task is refunded).
 - **Fix: a deactivated panel Verifier is shown and treated as such; an
   overturned vote earns no seat fee.**
   - `hub model-capability` reports `audit_capability = false` for an operator

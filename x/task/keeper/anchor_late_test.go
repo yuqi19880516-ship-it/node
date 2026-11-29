@@ -296,8 +296,8 @@ func (f *anchorPanelFixture) silence(t *testing.T) types.AnchorAuditState {
 // Verifiers that stay silent cost the Worker nothing, with late submission on
 // as without it: the audit ends without a verdict when the round's vote
 // deadline has passed. No pause, no ledger entry, no late window, no fault;
-// the Worker is paid.
-func TestSilentPanelsWithALateWindowNeverCostTheWorker(t *testing.T) {
+// the task is refunded and nobody is paid.
+func TestSilentPanelWithALateWindowIsNoTimeout(t *testing.T) {
 	f := newProvedAnchorLateFixture(t, 4_000, 12)
 	audit := f.silence(t)
 	require.Zero(t, audit.LateState, "silence is not a timeout: nothing waits for the Worker")
@@ -308,13 +308,13 @@ func TestSilentPanelsWithALateWindowNeverCostTheWorker(t *testing.T) {
 	require.Empty(t, f.lateList(t))
 	settlement, err := f.settleNow(t, audit.ResultHeight+1)
 	require.NoError(t, err)
-	f.requireAuditedPaid(t, settlement)
+	f.requireUnverifiedRefunded(t, settlement)
 	require.Empty(t, *f.faults)
 	f.requireNoPanelWork(t)
 }
 
 // The round a late submission opens is the last automatic one too: if nobody
-// votes in it the audit ends without a verdict and the Worker is paid. The
+// votes in it the audit ends without a verdict and the task is refunded. The
 // timeout that led to the late submission stays counted.
 func TestSilentLatePanelEndsWithoutAVerdict(t *testing.T) {
 	f := newAnchorLateFixture(t, 4_000, 12)
@@ -331,15 +331,15 @@ func TestSilentLatePanelEndsWithoutAVerdict(t *testing.T) {
 	require.False(t, f.workerPaused())
 	settlement, err := f.settleNow(t, audit.ResultHeight+1)
 	require.NoError(t, err)
-	f.requireAuditedPaid(t, settlement)
+	f.requireUnverifiedRefunded(t, settlement)
 	require.Empty(t, *f.faults)
 	_, counted := f.ledger(t)
 	require.True(t, counted)
 }
 
-// A late submission that no panel can be formed for is not the Worker's loss:
-// the audit ends without a verdict and the Worker is paid.
-func TestLateSubmissionWithoutAPanelPaysTheWorker(t *testing.T) {
+// A late submission that no panel can be formed for is no fault of the
+// Worker: the audit ends without a verdict and the task is refunded.
+func TestLateSubmissionWithoutAPanelIsRefundedWithoutAFault(t *testing.T) {
 	f := newAnchorLateFixture(t, 4_000, 2)
 	recorded := f.timeOutTheProof(t)
 	_, err := f.proveAt(recorded+1, "p")
@@ -349,7 +349,7 @@ func TestLateSubmissionWithoutAPanelPaysTheWorker(t *testing.T) {
 	require.False(t, f.workerPaused())
 	settlement, err := f.settleNow(t, audit.ResultHeight+1)
 	require.NoError(t, err)
-	f.requirePaidInFull(t, settlement)
+	f.requireUnverifiedRefunded(t, settlement)
 	require.Empty(t, *f.faults)
 }
 
@@ -533,11 +533,11 @@ func TestAuditSampledWithoutALateWindowIsUnchanged(t *testing.T) {
 	f.requireWorkerFaulted(t, settlement, hubtypes.FaultTypeAnchorTimeout, f.params.Verification.AnchorTimeoutSlashBps, bond)
 }
 
-// A beacon that never arrives for the round a late submission opened is not
-// the Worker's loss: the round ends without a conclusion, the audit without a
-// verdict, and the Worker is paid. The same holds when the working row of
+// A beacon that never arrives for the round a late submission opened is no
+// fault of the Worker: the round ends without a decision, the audit without a
+// verdict, and the task is refunded. The same holds when the working row of
 // that round is lost.
-func TestMissingBeaconOrLostRowInALateRoundPaysTheWorker(t *testing.T) {
+func TestMissingBeaconOrLostRowInALateRoundIsNoFault(t *testing.T) {
 	for _, lostRow := range []bool{false, true} {
 		f := newAnchorLateFixture(t, 4_000, 6)
 		recorded := f.timeOutTheProof(t)
@@ -560,7 +560,7 @@ func TestMissingBeaconOrLostRowInALateRoundPaysTheWorker(t *testing.T) {
 		require.False(t, f.workerPaused())
 		settlement, err := f.settleNow(t, audit.ResultHeight+1)
 		require.NoError(t, err)
-		f.requirePaidInFull(t, settlement)
+		f.requireUnverifiedRefunded(t, settlement)
 		require.Empty(t, *f.faults)
 	}
 }

@@ -243,7 +243,7 @@ func TestMissingPanelBeaconNeverFaultsTheWorker(t *testing.T) {
 	require.Empty(t, *f.faults)
 	settlement, err := f.settleNow(t, audit.ResultHeight+1)
 	require.NoError(t, err)
-	f.requirePaidInFull(t, settlement)
+	f.requireUnverifiedRefunded(t, settlement)
 }
 
 // The sweep never returns an error for one task's broken rows: the task is
@@ -291,7 +291,7 @@ func TestNoSecondAutomaticRoundIsOpened(t *testing.T) {
 	f.requireNoPanelWork(t)
 	settlement, err := f.settleNow(t, height+1)
 	require.NoError(t, err)
-	f.requireAuditedPaid(t, settlement)
+	f.requireUnverifiedRefunded(t, settlement)
 	require.Empty(t, *f.faults)
 }
 
@@ -317,7 +317,7 @@ func TestSettlementDoesNotDependOnTheSweep(t *testing.T) {
 	require.ErrorContains(t, err, "pending until")
 	settlement, err = stalled.settleNow(t, audit.VerdictDeadlineHeight)
 	require.NoError(t, err)
-	stalled.requirePaidInFull(t, settlement)
+	stalled.requireUnverifiedRefunded(t, settlement)
 	require.Empty(t, *stalled.faults)
 	audit = stalled.reload(t)
 	require.Equal(t, noVerdict, audit.TaskVerdict)
