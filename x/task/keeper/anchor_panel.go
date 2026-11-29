@@ -579,6 +579,13 @@ func (k Keeper) anchorPanelHasWork(ctx context.Context, taskKey types.TaskKey, s
 // part of the exported state; such a round is closed by that first visit with
 // no conclusion and the audit goes on from there.
 func (k Keeper) rebuildAnchorPanelIndexes(ctx context.Context, taskKey types.TaskKey, state types.AnchorAuditState) error {
+	if isAnchorPanelAudit(state) {
+		// The proof listing is kept for final audits too: a sibling may still
+		// be open.
+		if err := k.setAnchorProofGroup(ctx, taskKey, nil, state.WorkerProofHash); err != nil {
+			return err
+		}
+	}
 	if !isAnchorPanelAudit(state) || state.ResultHeight != 0 || !state.Selected {
 		return nil
 	}

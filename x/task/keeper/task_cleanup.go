@@ -154,6 +154,13 @@ func (k Keeper) taskCleanupBlocked(ctx context.Context, taskKey types.TaskKey) (
 	if count, err := k.pendingDispatchCount(ctx, taskKey); err != nil || count != 0 {
 		return count != 0, err
 	}
+	// A task with a Verifier-panel audit keeps its rows while a panel may
+	// still have to read them, for this task or for one proven with it.
+	if height, err := currentBlockHeight(ctx); err != nil {
+		return false, err
+	} else if needed, err := k.anchorRowsStillNeeded(ctx, taskKey, height); err != nil || needed {
+		return needed, err
+	}
 	// A member of a Worker batch keeps its rows, the audit among them, until
 	// the batch is paid or forfeited.
 	if _, batch, _, found, err := k.workerBatchOfTask(ctx, taskKey); err != nil {

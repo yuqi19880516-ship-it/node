@@ -712,6 +712,14 @@ func (k Keeper) cleanupAnchorAudit(ctx context.Context, taskKey types.TaskKey) (
 		}
 		return 0, err
 	}
+	if isAnchorPanelAudit(state) && len(state.WorkerProofHash) == types.Hash32Len {
+		key := collections.Join(types.Hash32Key(state.WorkerProofHash), taskKey)
+		if has, err := k.AnchorProofGroupIndex.Has(ctx, key); err != nil {
+			return 0, err
+		} else if has {
+			return 1, k.AnchorProofGroupIndex.Remove(ctx, key)
+		}
+	}
 	if isAnchorPanelAudit(state) {
 		if has, err := k.anchorPanelHasWork(ctx, taskKey, state); err != nil {
 			return 0, err

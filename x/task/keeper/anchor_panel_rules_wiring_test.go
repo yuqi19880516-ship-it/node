@@ -436,6 +436,10 @@ func TestPanelAuditIsCleanedUp(t *testing.T) {
 	require.NoError(t, f.keeper.setAnchorPanelDue(f.ctx, f.taskKey, 7))
 	core := mustCore(t, f.anchorOnlyFixture)
 	cleanupAt := core.GetTaskFinalityHeight() + core.EvidenceRetentionBlocksSnapshot
+	// The rows stay through the audit's own verdict deadline.
+	if cleanupAt <= audit.VerdictDeadlineHeight {
+		cleanupAt = audit.VerdictDeadlineHeight + 1
+	}
 	for i := 0; i < 200; i++ {
 		processed, err := f.keeper.processEvidenceCleanupEndBlock(f.at(int64(cleanupAt)), cleanupAt, 16)
 		require.NoError(t, err)
@@ -445,6 +449,10 @@ func TestPanelAuditIsCleanedUp(t *testing.T) {
 	}
 	_, err = f.keeper.AnchorAudit.Get(f.ctx, f.taskKey)
 	require.Error(t, err)
+	groups, err := f.keeper.AnchorProofGroupIndex.Iterate(f.ctx, nil)
+	require.NoError(t, err)
+	require.False(t, groups.Valid(), "the proof listing goes with the audit row")
+	require.NoError(t, groups.Close())
 	_, err = f.keeper.AnchorPanelDueHeight.Get(f.ctx, f.taskKey)
 	require.Error(t, err)
 	iter, err := f.keeper.AnchorPanelDueIndex.Iterate(f.ctx, nil)

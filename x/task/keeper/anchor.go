@@ -505,6 +505,7 @@ func (m msgServer) SubmitAnchorProof(ctx context.Context, req *types.MsgSubmitAn
 		}
 		return nil, errorsmod.Wrap(types.ErrInvalidAssignment, "anchor proof already recorded with a different hash")
 	}
+	previousProof := state.WorkerProofHash
 	state.WorkerProofHash = append([]byte(nil), req.ProofHash...)
 	state.WorkerProofSizeBytes = req.ProofSizeBytes
 	state.WorkerProofUri = req.ProofUri
@@ -512,6 +513,9 @@ func (m msgServer) SubmitAnchorProof(ctx context.Context, req *types.MsgSubmitAn
 	state.EpochManifestHash = append([]byte(nil), req.EpochManifestHash...)
 	state.EpochManifestUri = req.EpochManifestUri
 	if isAnchorPanelAudit(state) {
+		if err := m.k.setAnchorProofGroup(ctx, taskKey, previousProof, state.WorkerProofHash); err != nil {
+			return nil, err
+		}
 		// The recorded proof is what a panel judges: the first panel round opens
 		// with it. A round that cannot be formed ends without a conclusion; it
 		// never keeps the Worker's proof from being recorded.

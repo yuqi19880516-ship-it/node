@@ -171,6 +171,9 @@ var (
 	// Late submission: a Worker's rolling ledger of settlement periods with a
 	// timeout of its own, and its audits that timed out and are not final.
 	WorkerTimeoutLedgerKey = MustVersionedStorePrefix("worker_timeout_ledger", CurrentStoreSchemaVersion)
+	// AnchorProofGroupIndexKey lists, per recorded proof hash, the panel audits
+	// that recorded that proof: the tasks one Worker proof covers together.
+	AnchorProofGroupIndexKey = MustVersionedStorePrefix("anchor_proof_group_index", CurrentStoreSchemaVersion)
 	// VerifierAuditStandingKey holds a panel Verifier's audit standing.
 	VerifierAuditStandingKey = MustVersionedStorePrefix("verifier_audit_standing", CurrentStoreSchemaVersion)
 	// Batch settlement: a Worker's batch per settlement period, the member row

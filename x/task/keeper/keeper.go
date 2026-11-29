@@ -156,6 +156,7 @@ type Keeper struct {
 	// AnchorSamplingDueHeight names that row by task.
 	AnchorSamplingDueIndex              collections.KeySet[types.DeadlineIndexKey]
 	AnchorSamplingDueHeight             collections.Map[types.TaskKey, uint64]
+	AnchorProofGroupIndex               collections.KeySet[collections.Pair[types.Hash32Key, types.TaskKey]]
 	VerifierCandidateWindow             collections.Map[types.VerifyRoundKey, types.VerifierCandidateWindowState]
 	VerifierCandidateEligibilitySegment collections.Map[types.VerifyRoundSegmentKey, types.VerifierCandidateEligibilitySegmentState]
 	VerifierCandidateWindowMember       collections.Map[types.VerifyRoundSegmentKey, internaltypes.VerifierWindowMemberStoreState]
@@ -350,6 +351,7 @@ func NewKeeper(storeService corestore.KVStoreService, transientStoreService core
 		AnchorPanelLastScanHeight:           collections.NewItem(sb, types.AnchorPanelLastScanHeightKey, "anchor_panel_last_scan_height", collections.Uint64Value),
 		WorkerTimeoutLedger:                 collections.NewMap(sb, types.WorkerTimeoutLedgerKey, "worker_timeout_ledger", types.AddrKeyCodec, codec.CollValue[types.WorkerTimeoutLedgerState](cdc)),
 		WorkerLateIndex:                     collections.NewKeySet(sb, types.WorkerLateIndexKey, "worker_late_index", roleActiveTaskKeyCodec),
+		AnchorProofGroupIndex:               collections.NewKeySet(sb, types.AnchorProofGroupIndexKey, "anchor_proof_group_index", collections.PairKeyCodec(types.Hash32KeyCodec, types.Hash32KeyCodec)),
 		VerifierAuditStanding:               collections.NewMap(sb, types.VerifierAuditStandingKey, "verifier_audit_standing", types.AddrKeyCodec, codec.CollValue[types.VerifierAuditStandingState](cdc)),
 		WorkerBatch:                         collections.NewMap(sb, types.WorkerBatchKey, "worker_batch", collections.PairKeyCodec(types.AddrKeyCodec, collections.Uint64Key), codec.CollValue[types.WorkerBatchState](cdc)),
 		WorkerBatchTask:                     collections.NewMap(sb, types.WorkerBatchTaskKey, "worker_batch_task", types.Hash32KeyCodec, codec.CollValue[types.WorkerBatchTaskState](cdc)),

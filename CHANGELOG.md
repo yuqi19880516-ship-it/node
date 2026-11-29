@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Fix (consensus-breaking): rows of a task with a Verifier-panel audit are
+  kept while a panel may still have to read them.** A Worker proves the
+  audited tasks of one epoch with one proof, and a Verifier that checks it
+  for one task reads the audit row and the receipt of every task it covers.
+  Evidence cleanup removed a settled task's rows at
+  `task finality + evidence retention`, also while a task proven with it was
+  still waiting for a later panel round, a late round or a re-audit; the
+  members of that panel then could not check the proof and cast no vote.
+  Cleanup of a task with a panel audit now waits (a) until its own
+  `verdict_deadline_height` has passed, and (b) until every other panel
+  audit that recorded the same `worker_proof_hash` is final
+  (`result_height != 0`; a published verdict and a running re-audit are not
+  final). New task store prefix `anchor_proof_group_index`, rebuilt on
+  import. Audits decided by the validator vote and tasks without an audit
+  are cleaned up as before.
 - **Consensus-breaking: logprob-mode variant of the penalty rules
   (`logprob_reject_slash_bps`, `logprob_verifier_wrong_vote_slash_bps`).**
   Both parameters default to 0, which keeps today's behaviour. They apply to
