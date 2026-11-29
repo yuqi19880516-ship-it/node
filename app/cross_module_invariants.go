@@ -827,7 +827,16 @@ func (app *App) ensureTaskLiabilityReferences(ctx context.Context) error {
 		case shared.DutyVerifier:
 			assignment, err := app.TaskKeeper.ReadVerifierAssignment(ctx, tasktypes.NewVerifyRoundKey(taskKey, tasktypes.VerifyRoundV1))
 			if err != nil || !containsSelectedVerifier(assignment.SelectedVerifiers, liability.OperatorAddress) {
-				return fmt.Errorf("reserved verifier liability %s/%s has no matching assignment", taskHex, liability.OperatorAddress)
+				// A member drawn for a panel round of the task's anchor audit holds
+				// the same reservation. Its round is recorded in the audit row, not
+				// in a Verifier assignment.
+				member, memberErr := app.anchorPanelMember(ctx, taskKey, liability.OperatorAddress)
+				if memberErr != nil {
+					return memberErr
+				}
+				if !member {
+					return fmt.Errorf("reserved verifier liability %s/%s has no matching assignment", taskHex, liability.OperatorAddress)
+				}
 			}
 		default:
 			return fmt.Errorf("task liability %s has unsupported duty %s", taskHex, liability.Duty)
@@ -1144,6 +1153,26 @@ func (app *App) ensureTaskReferenceOwnership(ctx context.Context) error {
 		return fmt.Errorf("Task parameter bucket reference points at a missing Hub version")
 	}
 	return nil
+}
+
+// anchorPanelMember reports whether operator was drawn for any panel round of
+// the task's anchor audit.
+func (app *App) anchorPanelMember(ctx context.Context, taskKey tasktypes.TaskKey, operator string) (bool, error) {
+	audit, err := app.TaskKeeper.AnchorAudit.Get(ctx, taskKey)
+	if err != nil {
+		if errors.Is(err, collections.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, round := range audit.PanelRounds {
+		for _, member := range round.Members {
+			if member == operator {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func containsSelectedVerifier(selected []tasktypes.SelectedVerifierV1, operator string) bool {
