@@ -62,6 +62,12 @@ func (m msgServer) OpenChallengeRound(ctx context.Context, req *types.MsgOpenCha
 		}
 		return nil, errorsmod.Wrap(types.ErrInvalidOpenVerify, anchorOnlyNoChallengeReason)
 	}
+	// A task with Verifiers on round 1 whose anchor audit is decided by a
+	// Verifier panel: the panel rounds are numbered from 2, the number a
+	// logprob challenge round would take. The logprob challenge is refused.
+	if audit, err := m.k.AnchorAudit.Get(ctx, taskKey); err == nil && isAnchorPanelAudit(audit) {
+		return nil, errorsmod.Wrap(types.ErrInvalidOpenVerify, anchorPanelOwnsRoundTwoReason)
+	}
 	if core.TaskPhase != types.TaskPhase_TASK_PHASE_REVEALING ||
 		(core.VerificationStatus != types.VerificationStatus_VERIFICATION_STATUS_VERIFICATION_PASSED &&
 			core.VerificationStatus != types.VerificationStatus_VERIFICATION_STATUS_VERIFY_FAILED) {

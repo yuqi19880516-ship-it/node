@@ -259,7 +259,8 @@ func (s panelHubStub) ApplyRoundEconomicEffect(_ context.Context, req hubtypes.R
 	applied := requested
 	switch req.Effect.EffectKind {
 	case shared.RoundEconomicEffectKindV1_ROUND_ECONOMIC_EFFECT_KIND_V1_SERVICE_SLASH:
-		if len(req.EvidenceDigest) != types.Hash32Len || s.state.faultRefused[req.Effect.GetSourceAddress()] {
+		// The Hub refuses a slash effect with index 0.
+		if req.Effect.EffectIndex == 0 || len(req.EvidenceDigest) != types.Hash32Len || s.state.faultRefused[req.Effect.GetSourceAddress()] {
 			return hubtypes.RoundEconomicEffectApplyReceipt{}, context.Canceled
 		}
 		if s.state.reservations[req.Effect.GetSourceAddress()] != hubtypes.TaskLiabilityStatusReserved {

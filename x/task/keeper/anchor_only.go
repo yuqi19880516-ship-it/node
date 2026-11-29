@@ -46,6 +46,11 @@ var errAnchorOnlyAuditNotWritten = errors.New("anchor-only sampling wrote no aud
 // anchor-only task.
 const anchorOnlyNoChallengeReason = "task is verified by the anchor audit alone and has no challenge round"
 
+// anchorPanelOwnsRoundTwoReason is why MsgOpenChallengeRound is refused for a
+// task that has Verifiers on round 1 and an anchor audit decided by a Verifier
+// panel.
+const anchorPanelOwnsRoundTwoReason = "the anchor audit of this task is decided by a Verifier panel, whose rounds are numbered from 2; the task has no logprob challenge round"
+
 // receiptIsAnchorOnly reports whether an accepted receipt belongs to an
 // anchor-only Profile version. The receipt's commitments were checked one for
 // one against the locked Profile, so the anchor commitment is present exactly

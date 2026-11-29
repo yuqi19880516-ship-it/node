@@ -467,7 +467,8 @@ func (k Keeper) applyAnchorChallengeDivergence(
 
 	var faults []taskRoleFaultRecord
 	pool := uint64(0)
-	index := uint32(0)
+	// The Hub refuses a slash effect with index 0.
+	index := uint32(1)
 	for _, item := range subjects {
 		reservation, err := k.hubKeeper.GetTaskLiabilityReservation(ctx, audit.TaskId, shared.DutyVerifier, item.operator)
 		if err != nil || reservation.Status != hubtypes.TaskLiabilityStatusReserved {
