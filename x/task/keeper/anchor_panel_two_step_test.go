@@ -92,7 +92,7 @@ func TestPanelTwoStepVerdictDeadlineCoversBothSchedules(t *testing.T) {
 	require.Equal(t, f.audit.SampleHeight+twoStepListWindow, f.audit.ListDeadlineHeight)
 	span, ok := f.params.AnchorPanelRoundSpanBlocks()
 	require.True(t, ok)
-	panelWindow := v.AnchorVerdictWindowBlocks + 4*span + panelPublication + lateWindow
+	panelWindow := v.AnchorVerdictWindowBlocks + 3*span + panelPublication + lateWindow
 	require.Equal(t, panelWindow, f.params.AnchorEffectiveVerdictWindowBlocks())
 	want := f.audit.ListDeadlineHeight + uint64(twoStepBeacons) + types.AnchorPositionDrawGraceBlocks +
 		v.AnchorOpenWindowBlocks + v.AnchorProofWindowBlocks + panelWindow
@@ -205,20 +205,20 @@ func TestPanelTwoStepBadBeaconRestartsTheListWindowDraw(t *testing.T) {
 	f.requireAuditedPaid(t, settlement)
 }
 
-// Silent panels on a two-step audit cost the Worker nothing: no pause, no
-// fault, the audit ends without a verdict inside its verdict deadline and the
-// Worker is paid.
-func TestPanelTwoStepSilentVerifiersPayTheWorker(t *testing.T) {
+// A silent panel on a two-step audit is no fault of the Worker: no pause, no
+// late window, the audit ends without a verdict inside its verdict deadline
+// and the task is refunded with nobody paid.
+func TestPanelTwoStepSilentVerifiersAreNoFaultOfTheWorker(t *testing.T) {
 	f := newPanelTwoStepFixture(t, 12)
 	f.postList(t, f.audit.SampleHeight+1)
 	f.drawAndProve(t)
 	audit := f.silence(t)
 	require.False(t, f.workerPaused())
-	require.LessOrEqual(t, audit.LateDeadlineHeight, audit.VerdictDeadlineHeight, "the late window lies inside the verdict deadline")
-	settlement, err := f.settleNow(t, audit.LateDeadlineHeight)
+	require.Zero(t, audit.LateState)
+	require.Less(t, audit.ResultHeight, audit.VerdictDeadlineHeight)
+	settlement, err := f.settleNow(t, audit.ResultHeight+1)
 	require.NoError(t, err)
-	f.requireAuditedPaid(t, settlement)
-	require.Empty(t, *f.faults)
+	f.requireUnverifiedRefunded(t, settlement)
 }
 
 // After the draw the Worker's deadlines are watched like those of a one-step
