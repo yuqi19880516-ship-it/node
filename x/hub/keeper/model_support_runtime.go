@@ -51,6 +51,13 @@ func (k Keeper) DeclareModelSupport(
 	}
 
 	if auditCapability {
+		// An operator deactivated as a panel Verifier cannot declare the
+		// capability again; nothing re-activates it automatically.
+		if deactivated, err := k.auditCapabilityDeactivated(ctx, operatorAddress); err != nil {
+			return DeclareModelSupportResult{}, err
+		} else if deactivated {
+			return DeclareModelSupportResult{}, fmt.Errorf("operator was deactivated as a panel Verifier after an overturned vote and cannot declare audit capability")
+		}
 		if err := k.requireSeparateFromConsensus(ctx, operatorAddress, params.Service.MinValidatorSeparation); err != nil {
 			return DeclareModelSupportResult{}, err
 		}

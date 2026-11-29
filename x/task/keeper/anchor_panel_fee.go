@@ -20,7 +20,9 @@ import (
 // settlement plan: the Worker of such a task does not carry that share. Each
 // drawn round other than the re-audit is worth one verify share, divided into
 // one seat per member. A member that voted is paid its seat, less maintenance;
-// the seat of a member that did not vote goes to the treasury. The first round
+// the seat of a member that did not vote goes to the treasury. A member whose
+// vote a re-audit overturned is not paid for the round either: its seat is
+// not spent and stays with the user's refund. The first round
 // always fits the task's budget; a further round (the automatic re-assignment,
 // the round on a late submission) is paid only while the budget the user
 // reserved for the task still covers a whole round fee.
@@ -44,12 +46,25 @@ func anchorPanelPaidRounds(anchor *types.AnchorAuditState) []types.AnchorPanelRo
 	return rounds
 }
 
+// anchorOverturnedSet is the set of members whose vote a re-audit overturned.
+func anchorOverturnedSet(anchor *types.AnchorAuditState) map[string]bool {
+	if anchor == nil {
+		return nil
+	}
+	set := map[string]bool{}
+	for _, member := range anchorOverturnedVoters(*anchor) {
+		set[member] = true
+	}
+	return set
+}
+
 // appendAnchorPanelPayouts adds the payouts of the paid panel rounds to a
 // settlement plan under construction and returns the updated payouts, the
 // seat value of the first round and the updated net and maintenance totals.
 func appendAnchorPanelPayouts(
 	payouts []types.VerifierPayoutV1,
 	rounds []types.AnchorPanelRoundState,
+	overturned map[string]bool,
 	roundFee, maintenanceBps, totalNet, totalMaintenance, totalGas, reserved uint64,
 ) ([]types.VerifierPayoutV1, uint64, uint64, uint64, error) {
 	firstSeat := uint64(0)
@@ -72,6 +87,9 @@ func appendAnchorPanelPayouts(
 		for _, member := range round.Members {
 			if _, voted := anchorPanelVoteOf(round, member); !voted {
 				totalMaintenance += seat
+				continue
+			}
+			if overturned[member] {
 				continue
 			}
 			maintenance, ok := mulDivFloorRound(seat, maintenanceBps, uint64(types.BasisPointsMaximum))

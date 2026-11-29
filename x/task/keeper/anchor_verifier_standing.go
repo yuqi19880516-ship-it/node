@@ -325,6 +325,20 @@ func (k Keeper) noteAnchorPanelWrongVotes(ctx context.Context, taskKey types.Tas
 	return nil
 }
 
+var _ hubtypes.AuditDeactivationGate = Keeper{}
+
+// AuditCapabilityDeactivated reports whether the operator was deactivated as
+// a panel Verifier. The Hub reads it to refuse a new audit-capability
+// declaration and to report the capability as it is in effect.
+func (k Keeper) AuditCapabilityDeactivated(ctx context.Context, operatorAddress string) (bool, error) {
+	_, operator, err := k.canonicalAddress("operator_address", operatorAddress)
+	if err != nil {
+		return false, nil
+	}
+	standing, _, err := k.verifierStanding(ctx, operator)
+	return standing.Deactivated, err
+}
+
 // VerifierAuditStanding returns an operator's audit standing and the value its
 // current bond lets it audit per allowance window.
 func (q queryServer) VerifierAuditStanding(ctx context.Context, req *types.QueryVerifierAuditStandingRequest) (*types.QueryVerifierAuditStandingResponse, error) {

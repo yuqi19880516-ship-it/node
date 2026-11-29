@@ -39,6 +39,12 @@ type FreezeSignalTaskValidator interface {
 // RoleFault prune sweep. A true result means the task reached finality, every
 // challenge/economic-effect consumer is closed, and the retained failure row
 // matches this exact task/evidence scope.
+// AuditDeactivationGate is answered by the Task module: whether an operator
+// was deactivated as a panel Verifier (a re-audit overturned its vote).
+type AuditDeactivationGate interface {
+	AuditCapabilityDeactivated(ctx context.Context, operatorAddress string) (bool, error)
+}
+
 type RoleFaultConsumerGate interface {
 	RoleFaultConsumersClosed(ctx context.Context, taskID, evidenceDigest, faultID []byte) (bool, error)
 }

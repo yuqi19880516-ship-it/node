@@ -294,7 +294,7 @@ func (k Keeper) BuildSettlementPlan(
 		}
 		var slot uint64
 		payouts, slot, totalNet, totalMaintenance, err = appendAnchorPanelPayouts(
-			payouts, panelRounds, roundFee, maintenanceBps, totalNet, totalMaintenance, totalGas, applyStartReserved)
+			payouts, panelRounds, anchorOverturnedSet(inputs.Anchor), roundFee, maintenanceBps, totalNet, totalMaintenance, totalGas, applyStartReserved)
 		if err != nil {
 			return types.SettlementPlanV1{}, types.TaskSettlementBillV1{}, err
 		}

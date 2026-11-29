@@ -204,6 +204,15 @@ func (q queryServer) ModelCapability(ctx context.Context, req *types.QueryModelC
 	if err != nil || !modelCapabilityKeyMatches(capability, operatorAddress, modelID) || capability.Validate() != nil {
 		return nil, status.Error(codes.Internal, "invalid model capability state")
 	}
+	// A deactivated panel Verifier is drawn for no panel: the capability is
+	// reported as it is in effect, not as it was declared.
+	if capability.AuditCapability {
+		if deactivated, err := q.k.auditCapabilityDeactivated(ctx, operatorAddress); err != nil {
+			return nil, status.Error(codes.Internal, "audit standing unavailable")
+		} else if deactivated {
+			capability.AuditCapability = false
+		}
+	}
 	return &types.QueryModelCapabilityResponse{Capability: capability}, nil
 }
 

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Fix: a deactivated panel Verifier is shown and treated as such; an
+  overturned vote earns no seat fee.**
+  - `hub model-capability` reports `audit_capability = false` for an operator
+    that was deactivated after an overturned vote (the stored declaration is
+    not rewritten), and `MsgDeclareModelSupport` with audit capability is
+    refused for it. Nothing re-activates a deactivated operator. It was
+    already left out of candidate windows, hand-raises and draws; tests now
+    show it.
+  - A member whose vote a re-audit overturned is not paid its seat of that
+    round; the seat is not spent and stays in the user's refund. A member
+    that cast no vote is not paid, as before; its seat goes to the treasury.
 - **Fix (consensus-breaking): rows of a task with a Verifier-panel audit are
   kept while a panel may still have to read them.** A Worker proves the
   audited tasks of one epoch with one proof, and a Verifier that checks it
