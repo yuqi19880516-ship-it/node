@@ -217,6 +217,9 @@ type genesisSeedEvidenceRequirement struct {
 	EvidenceKind            string `json:"evidence_kind"`
 	CommitmentSchemaVersion uint32 `json:"commitment_schema_version"`
 	MaxEncodedSizeBytes     uint64 `json:"max_encoded_size_bytes"`
+	// RegistrationHash is optional and valid on WORKER_ANCHOR_OPENING only:
+	// the fingerprint of the verification registration, as 0x + 64 hex.
+	RegistrationHash string `json:"registration_hash,omitempty"`
 }
 
 type genesisSeedMetricSpec struct {
@@ -1401,6 +1404,13 @@ func genesisSeedProjection(seed genesisSeedProfile, modelID []byte) (shared.Mode
 		evidenceRequirements[index] = shared.InferEvidenceRequirementV1{
 			EvidenceKind: kind, CommitmentSchemaVersion: requirement.CommitmentSchemaVersion,
 			MaxEncodedSizeBytes: requirement.MaxEncodedSizeBytes,
+		}
+		if requirement.RegistrationHash != "" {
+			hash, err := decodeGenesisSeedHash("registration_hash", requirement.RegistrationHash, false)
+			if err != nil {
+				return shared.ModelProfileProjection{}, err
+			}
+			evidenceRequirements[index].RegistrationHash = hash
 		}
 	}
 	projection := shared.ModelProfileProjection{
