@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"bytes"
 	"testing"
 
 	abci "github.com/cometbft/cometbft/abci/types"
@@ -215,3 +216,45 @@ func TestLaterPanelRoundAnswersCommitQueriesAndOtherTasksRefuse(t *testing.T) {
 }
 
 func abciEvent(event sdk.Event) abci.Event { return abci.Event(event) }
+
+// The commits and results of a panel round are accepted in the batch messages
+// from the account of any selected Task Builder of the task, and from nobody
+// else. A batch carries one item or more, as for a verification round; an
+// empty batch is refused.
+func TestPanelBatchesAreAcceptedFromAnySelectedTaskBuilder(t *testing.T) {
+	f := newAnchorPanelFixture(t, 4_000, 6)
+	round := f.assign(t)
+	require.Len(t, f.builders, 2)
+	at := round.AssignmentHeight + 1
+	commit := func(member, submitter string) error {
+		_, err := f.server.BatchSubmitVerifyCommit(f.at(int64(at)), &types.MsgBatchSubmitVerifyCommit{
+			Commits: []types.VerifyCommitV1{f.commitMsg(t, round, member, votePass)}, SubmitterAddress: submitter,
+		})
+		return err
+	}
+	result := func(member, submitter string) error {
+		_, err := f.server.BatchSubmitVerifyResult(f.at(int64(at)), &types.MsgBatchSubmitVerifyResult{
+			Receipts: []types.ResultReceiptV3{f.resultMsg(t, round, member, votePass)}, SubmitterAddress: submitter,
+		})
+		return err
+	}
+	outsider := sdk.AccAddress(bytes.Repeat([]byte{0xb9}, 20)).String()
+	require.Error(t, commit(round.Members[0], outsider), "a Builder that is not selected for the task is refused")
+	require.Error(t, commit(round.Members[0], round.Members[0]), "the batch message is a Task Builder's, not the member's")
+	_, found := f.commitRow(t, round, round.Members[0])
+	require.False(t, found)
+
+	require.NoError(t, commit(round.Members[0], f.builders[0]))
+	require.NoError(t, commit(round.Members[1], f.builders[1]), "every selected Task Builder may relay")
+	require.NoError(t, commit(round.Members[2], f.builders[1]))
+	require.Error(t, result(round.Members[0], outsider))
+	require.NoError(t, result(round.Members[0], f.builders[1]), "a result may come through another Builder than the commit")
+	require.NoError(t, result(round.Members[1], f.builders[0]))
+	require.NoError(t, result(round.Members[2], f.builders[0]))
+	require.Equal(t, votePass, f.round(t).Result)
+
+	_, err := f.server.BatchSubmitVerifyCommit(f.at(int64(at)), &types.MsgBatchSubmitVerifyCommit{SubmitterAddress: f.builders[0]})
+	require.ErrorContains(t, err, "item count is outside the frozen cap")
+	_, err = f.server.BatchSubmitVerifyResult(f.at(int64(at)), &types.MsgBatchSubmitVerifyResult{SubmitterAddress: f.builders[0]})
+	require.Error(t, err)
+}
