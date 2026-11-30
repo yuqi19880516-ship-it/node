@@ -63,11 +63,14 @@ type realPanelChain struct {
 	user      sdk.AccAddress
 	proposer  []byte
 	vrfKey    ed25519.PrivateKey
+	// singleBuilder leaves the cross-module check out of requireSound: that
+	// check expects exactly three Task Builders on every task with a receipt.
+	singleBuilder bool
 	// facts are the candidate facts frozen by the last accepted hand-raises.
 	facts map[string]tasktypes.TaskCandidateFactState
 }
 
-func bootRealPanelChain(t *testing.T, operators int) *realPanelChain {
+func bootRealPanelChain(t *testing.T, operators int, builders ...int) *realPanelChain {
 	t.Helper()
 	database := dbm.NewMemDB()
 	t.Cleanup(func() { _ = database.Close() })
@@ -112,6 +115,9 @@ func bootRealPanelChain(t *testing.T, operators int) *realPanelChain {
 		seed.CortexNodes = append(seed.CortexNodes, node)
 	}
 	seed.Models[0].ProposerAddress = chain.operators[0].address
+	if len(builders) == 1 {
+		seed.Builders = seed.Builders[:builders[0]]
+	}
 	for _, builder := range seed.Builders {
 		chain.builders = append(chain.builders, builder.Address)
 	}
@@ -723,23 +729,30 @@ func (c *realPanelChain) revealMsg(ctx sdk.Context, task *realTask, round taskty
 	return receipt
 }
 
+func (c *realPanelChain) commitMsg(ctx sdk.Context, task *realTask, round tasktypes.AnchorPanelRoundState, member string, verdict tasktypes.AnchorVerdictV1) tasktypes.VerifyCommitV1 {
+	c.t.Helper()
+	receipt := c.revealMsg(ctx, task, round, member, verdict)
+	core, err := c.app.TaskKeeper.TaskCore.Get(ctx, task.key)
+	require.NoError(c.t, err)
+	hash, err := tasktypes.ResultCommitmentHash(realPanelChainID, task.id, core.AcceptedTaskHash, round.PanelRound, member, receipt.VerifierValueRoot, receipt.Salt)
+	require.NoError(c.t, err)
+	operator := c.operator(member)
+	commit := tasktypes.VerifyCommitV1{
+		SchemaVersion: 1, ChainId: realPanelChainID, TaskId: task.id, VerifyRound: round.PanelRound,
+		VerifierOperatorAddress: member, ServiceAuthorizationNonce: c.nonce(ctx, operator), CommitHash: hash[:],
+		ExpiryHeight: round.VoteDeadlineHeight,
+	}
+	digest, err := tasktypes.VerifyCommitSigningDigest(commit)
+	require.NoError(c.t, err)
+	commit.ServiceSignature = c.sign(operator, digest)
+	return commit
+}
+
 func (c *realPanelChain) commit(task *realTask, round tasktypes.AnchorPanelRoundState, member string, verdict tasktypes.AnchorVerdictV1) error {
 	return c.deliver(func(ctx sdk.Context) error {
-		receipt := c.revealMsg(ctx, task, round, member, verdict)
-		core, err := c.app.TaskKeeper.TaskCore.Get(ctx, task.key)
-		require.NoError(c.t, err)
-		hash, err := tasktypes.ResultCommitmentHash(realPanelChainID, task.id, core.AcceptedTaskHash, round.PanelRound, member, receipt.VerifierValueRoot, receipt.Salt)
-		require.NoError(c.t, err)
-		operator := c.operator(member)
-		commit := tasktypes.VerifyCommitV1{
-			SchemaVersion: 1, ChainId: realPanelChainID, TaskId: task.id, VerifyRound: round.PanelRound,
-			VerifierOperatorAddress: member, ServiceAuthorizationNonce: c.nonce(ctx, operator), CommitHash: hash[:],
-			ExpiryHeight: round.VoteDeadlineHeight,
-		}
-		digest, err := tasktypes.VerifyCommitSigningDigest(commit)
-		require.NoError(c.t, err)
-		commit.ServiceSignature = c.sign(operator, digest)
-		_, err = c.msgs().SubmitVerifyCommit(ctx, &tasktypes.MsgSubmitVerifyCommit{Commit: commit, SubmitterAddress: member})
+		_, err := c.msgs().SubmitVerifyCommit(ctx, &tasktypes.MsgSubmitVerifyCommit{
+			Commit: c.commitMsg(ctx, task, round, member, verdict), SubmitterAddress: member,
+		})
 		return err
 	})
 }
@@ -764,7 +777,9 @@ func (c *realPanelChain) requireSound() {
 	for _, check := range c.app.TaskKeeper.InvariantChecks() {
 		require.NoErrorf(c.t, check.Check(ctx), "task invariant %s", check.Name)
 	}
-	require.NoError(c.t, c.app.EnsureCrossModuleReferences(ctx))
+	if !c.singleBuilder {
+		require.NoError(c.t, c.app.EnsureCrossModuleReferences(ctx))
+	}
 	// The bank: the supply of the business denom equals the sum of all balances.
 	total := sdkmath.ZeroInt()
 	c.app.BankKeeper.IterateAllBalances(ctx, func(_ sdk.AccAddress, coin sdk.Coin) bool {
@@ -1345,5 +1360,54 @@ func TestRealPanelRoundSurvivesExportAndImport(t *testing.T) {
 	c.requireSound()
 
 	c = c.restart() // after settlement
+	c.requireSound()
+}
+
+// A chain with a single registered Builder forms the task's Task Builder group
+// of that one Builder, and a panel audit runs to its settlement with it: the
+// hand-raises, and the commits and results in the batch messages, are relayed
+// by the one Builder. The keepers set no minimum above one. The application's
+// cross-module check, which runs at InitChain and at node start, expects
+// exactly three Task Builders on a task with a receipt: such a chain runs, but
+// a node of it does not start again while such a task is retained.
+func TestRealPanelRunsWithASingleBuilder(t *testing.T) {
+	c := bootRealPanelChain(t, 12, 1)
+	c.singleBuilder = true
+	require.Len(t, c.builders, 1)
+	set, err := c.app.HubKeeper.BuilderSet.Get(c.ctx(), 1)
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), set.ActiveBuilderCount)
+	task, round := c.provedTask(c.openSession(), 1)
+	selection, err := c.app.TaskKeeper.GetTaskBuilderSelection(c.ctx(), task.key)
+	require.NoError(t, err)
+	require.Equal(t, c.builders, selection.SelectedTaskBuilders)
+	require.ErrorContains(t, c.app.EnsureCrossModuleReferences(c.ctx()), "Builder duty selection is not active and complete",
+		"the cross-module check expects three Task Builders while the task is retained with its receipt")
+
+	for _, member := range round.Members {
+		member := member
+		c.must(func(ctx sdk.Context) error {
+			commit := c.commitMsg(ctx, task, round, member, realPass)
+			_, err := c.msgs().BatchSubmitVerifyCommit(ctx, &tasktypes.MsgBatchSubmitVerifyCommit{
+				Commits: []tasktypes.VerifyCommitV1{commit}, SubmitterAddress: c.builders[0],
+			})
+			return err
+		})
+	}
+	c.advance(1)
+	for _, member := range round.Members {
+		member := member
+		c.must(func(ctx sdk.Context) error {
+			_, err := c.msgs().BatchSubmitVerifyResult(ctx, &tasktypes.MsgBatchSubmitVerifyResult{
+				Receipts: []tasktypes.ResultReceiptV3{c.revealMsg(ctx, task, round, member, realPass)}, SubmitterAddress: c.builders[0],
+			})
+			return err
+		})
+	}
+	c.advance(1)
+	require.Equal(t, realPass, c.toFinalVerdict(task).TaskVerdict)
+	settlement := c.settle(task)
+	require.Equal(t, tasktypes.TaskVerdict_TASK_VERDICT_PASS, settlement.Verdict)
+	require.Equal(t, uint32(3), settlement.VerifierPayoutCount)
 	c.requireSound()
 }
