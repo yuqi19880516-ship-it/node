@@ -25,6 +25,8 @@ type verifyCommitPlan struct {
 	core       types.TaskCoreState
 	assignment types.VerifierAssignmentState
 	isReplay   bool
+	// panel marks a commit of an anchor-audit panel round.
+	panel bool
 }
 
 type verifyResultPlan struct {
@@ -36,6 +38,8 @@ type verifyResultPlan struct {
 	round       uint32
 	verifier    string
 	isReplay    bool
+	// panel marks a result of an anchor-audit panel round.
+	panel bool
 }
 
 func (k Keeper) planVerifyCommit(ctx context.Context, commit types.VerifyCommitV1, submitter string) (verifyCommitPlan, error) {
@@ -47,6 +51,9 @@ func (k Keeper) planVerifyCommitForBuilder(ctx context.Context, commit types.Ver
 }
 
 func (k Keeper) planVerifyCommitWithAuthority(ctx context.Context, commit types.VerifyCommitV1, submitter string, builderRelay bool) (verifyCommitPlan, error) {
+	if audit, index, ok := k.anchorPanelRoundOf(ctx, commit.TaskId, commit.VerifyRound); ok {
+		return k.planAnchorPanelCommit(ctx, commit, submitter, builderRelay, audit, index)
+	}
 	var plan verifyCommitPlan
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	height, err := currentBlockHeight(ctx)
@@ -134,6 +141,9 @@ func (k Keeper) planVerifyCommitWithAuthority(ctx context.Context, commit types.
 }
 
 func (k Keeper) applyVerifyCommit(ctx context.Context, plan verifyCommitPlan) error {
+	if plan.panel {
+		return k.applyAnchorPanelCommit(ctx, plan)
+	}
 	if plan.isReplay {
 		return nil
 	}
@@ -184,6 +194,9 @@ func (k Keeper) planVerifyResultForBuilder(ctx context.Context, receipt types.Re
 }
 
 func (k Keeper) planVerifyResultWithAuthority(ctx context.Context, receipt types.ResultReceiptV3, submitter string, builderRelay bool) (verifyResultPlan, error) {
+	if audit, index, ok := k.anchorPanelRoundOf(ctx, receipt.TaskId, receipt.VerifyRound); ok {
+		return k.planAnchorPanelResult(ctx, receipt, submitter, builderRelay, audit, index)
+	}
 	var plan verifyResultPlan
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	height, err := currentBlockHeight(ctx)
@@ -341,6 +354,9 @@ func (k Keeper) requireVerificationSubmitter(
 }
 
 func (k Keeper) applyVerifyResult(ctx context.Context, plan verifyResultPlan) error {
+	if plan.panel {
+		return k.applyAnchorPanelResult(ctx, plan)
+	}
 	if plan.isReplay {
 		return nil
 	}
@@ -404,12 +420,15 @@ func validateVerifyResultEnvelope(chainID string, height uint64, receipt types.R
 		isZeroHash32(receipt.VerifierEvidenceBundleHash) || isZeroHash32(receipt.Salt) {
 		return fmt.Errorf("verify result envelope is invalid")
 	}
+	if receipt.ProofVerdict != nil {
+		return fmt.Errorf("a proof verdict is revealed only on an anchor-audit panel round")
+	}
 	_, err := types.CanonicalOperatorAddressBytes("verifier_operator_address", receipt.VerifierOperatorAddress)
 	return err
 }
 
 func validateVerifierAssignmentScope(assignment types.VerifierAssignmentState, taskID []byte, round uint32) error {
-	if !bytes.Equal(assignment.TaskId, taskID) || assignment.VerifyRound != round || !isPhase0VerifyRound(round) ||
+	if !bytes.Equal(assignment.TaskId, taskID) || assignment.VerifyRound != round || !isSelectableVerifyRound(round) ||
 		assignment.SelectedVerifierCount == 0 || int(assignment.SelectedVerifierCount) != len(assignment.SelectedVerifiers) {
 		return fmt.Errorf("verifier assignment scope is inconsistent")
 	}

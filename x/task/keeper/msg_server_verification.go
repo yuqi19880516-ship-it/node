@@ -28,7 +28,7 @@ func (m msgServer) SubmitVerifyCommit(ctx context.Context, req *types.MsgSubmitV
 	if err := m.k.applyVerifyCommit(sdk.WrapSDKContext(cacheCtx), plan); err != nil {
 		return nil, err
 	}
-	if !plan.isReplay {
+	if !plan.isReplay && !plan.panel {
 		if err := m.k.recordTaskGasReimbursementIntent(sdk.WrapSDKContext(cacheCtx), plan.state.TaskId, 0,
 			types.TaskReimbursementKindV1_TASK_REIMBURSEMENT_KIND_V1_VERIFY_COMMIT); err != nil {
 			return nil, err
@@ -92,7 +92,7 @@ func (m msgServer) BatchSubmitVerifyCommit(ctx context.Context, req *types.MsgBa
 		if err := m.k.applyVerifyCommit(cache, plan); err != nil {
 			return nil, err
 		}
-		if !plan.isReplay {
+		if !plan.isReplay && !plan.panel {
 			if err := m.k.recordTaskGasReimbursementIntent(cache, plan.state.TaskId, uint32(index),
 				types.TaskReimbursementKindV1_TASK_REIMBURSEMENT_KIND_V1_VERIFY_COMMIT); err != nil {
 				return nil, err
@@ -125,7 +125,7 @@ func (m msgServer) SubmitVerifyResult(ctx context.Context, req *types.MsgSubmitV
 	if err := m.k.applyVerifyResult(sdk.WrapSDKContext(cacheCtx), plan); err != nil {
 		return nil, err
 	}
-	if !plan.isReplay {
+	if !plan.isReplay && !plan.panel {
 		if err := m.k.recordTaskGasReimbursementIntent(sdk.WrapSDKContext(cacheCtx), plan.state.TaskId, 0,
 			types.TaskReimbursementKindV1_TASK_REIMBURSEMENT_KIND_V1_VERIFY_RESULT); err != nil {
 			return nil, err
@@ -188,7 +188,7 @@ func (m msgServer) BatchSubmitVerifyResult(ctx context.Context, req *types.MsgBa
 		if err := m.k.applyVerifyResult(cache, plan); err != nil {
 			return nil, err
 		}
-		if !plan.isReplay {
+		if !plan.isReplay && !plan.panel {
 			if err := m.k.recordTaskGasReimbursementIntent(cache, plan.state.TaskId, uint32(index),
 				types.TaskReimbursementKindV1_TASK_REIMBURSEMENT_KIND_V1_VERIFY_RESULT); err != nil {
 				return nil, err

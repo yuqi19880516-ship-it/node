@@ -119,6 +119,11 @@ var (
 	ParamsHistoryKey        = MustVersionedStorePrefix("params_history", CurrentStoreSchemaVersion)
 	TaskParamsVersionKey    = MustVersionedStorePrefix("task_params_version", CurrentStoreSchemaVersion)
 	SessionParamsVersionKey = MustVersionedStorePrefix("session_params_version", CurrentStoreSchemaVersion)
+	// TaskInputTokenStatementKey holds the input token count the user attested
+	// for a task; TaskInputTokenRefusalKey marks a task whose receipt was
+	// refused under the input-token rule.
+	TaskInputTokenStatementKey = MustVersionedStorePrefix("task_input_token_statement", CurrentStoreSchemaVersion)
+	TaskInputTokenRefusalKey   = MustVersionedStorePrefix("task_input_token_refusal", CurrentStoreSchemaVersion)
 
 	// ---- Session / Order ----
 	SessionNonceKey                     = MustVersionedStorePrefix("session_nonce", CurrentStoreSchemaVersion)
@@ -160,12 +165,12 @@ var (
 	AnchorPanelDueHeightKey   = MustVersionedStorePrefix("anchor_panel_due_height", CurrentStoreSchemaVersion)
 	AnchorPanelMemberIndexKey = MustVersionedStorePrefix("anchor_panel_member_index", CurrentStoreSchemaVersion)
 	AnchorUnderReviewIndexKey = MustVersionedStorePrefix("anchor_under_review_index", CurrentStoreSchemaVersion)
-	// AnchorPanelLastScanHeightKey holds the last height at which EndBlock ran
-	// a candidate-pool scan for a panel round, so that it runs at most one per block.
-	AnchorPanelLastScanHeightKey = MustVersionedStorePrefix("anchor_panel_last_scan_height", CurrentStoreSchemaVersion)
 	// Late submission: a Worker's rolling ledger of settlement periods with a
 	// timeout of its own, and its audits that timed out and are not final.
 	WorkerTimeoutLedgerKey = MustVersionedStorePrefix("worker_timeout_ledger", CurrentStoreSchemaVersion)
+	// AnchorProofGroupIndexKey lists, per recorded proof hash, the panel audits
+	// that recorded that proof: the tasks one Worker proof covers together.
+	AnchorProofGroupIndexKey = MustVersionedStorePrefix("anchor_proof_group_index", CurrentStoreSchemaVersion)
 	// VerifierAuditStandingKey holds a panel Verifier's audit standing.
 	VerifierAuditStandingKey = MustVersionedStorePrefix("verifier_audit_standing", CurrentStoreSchemaVersion)
 	// Batch settlement: a Worker's batch per settlement period, the member row
@@ -177,6 +182,10 @@ var (
 	WorkerBatchCloseIndexKey               = MustVersionedStorePrefix("worker_batch_close_index", CurrentStoreSchemaVersion)
 	WorkerBatchQueueKey                    = MustVersionedStorePrefix("worker_batch_queue", CurrentStoreSchemaVersion)
 	WorkerLateIndexKey                     = MustVersionedStorePrefix("worker_late_index", CurrentStoreSchemaVersion)
+	AnchorBrakeKey                         = MustVersionedStorePrefix("anchor_brake", CurrentStoreSchemaVersion)
+	AnchorBrakePendingKey                  = MustVersionedStorePrefix("anchor_brake_pending", CurrentStoreSchemaVersion)
+	AnchorSamplingDueIndexKey              = MustVersionedStorePrefix("anchor_sampling_due_index", CurrentStoreSchemaVersion)
+	AnchorSamplingDueHeightKey             = MustVersionedStorePrefix("anchor_sampling_due_height", CurrentStoreSchemaVersion)
 	VerifierCandidateWindowKey             = MustVersionedStorePrefix("verifier_candidate_window", CurrentStoreSchemaVersion)
 	VerifierCandidateEligibilitySegmentKey = MustVersionedStorePrefix("verifier_candidate_eligibility_segment", CurrentStoreSchemaVersion)
 	VerifierCandidateWindowMemberKey       = MustVersionedStorePrefix("verifier_candidate_window_member", CurrentStoreSchemaVersion)

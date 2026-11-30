@@ -44,6 +44,8 @@ type HubParamsSnapshot struct {
 	BusinessDenom                         string
 	// MinValidatorSeparation keeps block-producer identities off Verifier panels.
 	MinValidatorSeparation bool
+	// WorkerQuota carries the Worker bond rules a dispatch record applies.
+	WorkerQuota WorkerQuotaTerms
 }
 
 type EndBlockBudgetSnapshot struct {
@@ -111,6 +113,9 @@ type ServiceBondSnapshot struct {
 	BondVersion           uint64
 	EffectiveEpoch        uint64
 	PendingUnbonding      uint64
+	// DispatchPaused mirrors the bond: a paused Worker takes no new order.
+	DispatchPaused bool
+	PauseReasons   uint32
 }
 
 type CurrentServiceKeySnapshot struct {
@@ -150,6 +155,11 @@ type FrozenFactLiabilityRequest struct {
 	ModelID                   []byte
 	ProfileVersion            uint32
 	Height                    uint64
+	// AuditPanel marks the Verifier duty of an anchor-audit panel member: the
+	// reservation then requires the operator's audit capability where a
+	// verification round requires its verification capability. Everything else
+	// about the reservation is the same.
+	AuditPanel bool
 }
 
 // TaskLiabilityReservationSnapshot is the read-only economic basis exposed to
@@ -288,6 +298,8 @@ type HubKeeper interface {
 	ApplyWorkerObjectiveEvidence(ctx context.Context, fact shared.WorkerObjectiveEvidenceFactV1) (RoleFaultState, error)
 	ApplyRoundEconomicEffect(ctx context.Context, req RoundEconomicEffectApplyRequest) (RoundEconomicEffectApplyReceipt, error)
 	ReleaseTaskLiabilities(ctx context.Context, sessionID, taskID string, height uint64) error
+	ReserveWorkerQuota(ctx context.Context, operatorAddress string, period, value, height uint64) error
+	SettleWorkerQuota(ctx context.Context, operatorAddress string, period, reserved, actual, height uint64) error
 	DeleteOneRoundSlashSummary(ctx context.Context, taskID, roundID []byte) (bool, error)
 	HasTaskRoleFaults(ctx context.Context, taskID []byte) (bool, error)
 	DeleteOneClosedTaskLiability(ctx context.Context, taskID string) (bool, error)
@@ -302,6 +314,10 @@ type HubKeeper interface {
 	AcquireBusObjectiveEvidenceResponsibility(ctx context.Context, locator shared.BusObjectiveEvidenceResponsibilityV1) (shared.BusObjectiveEvidenceResponsibilityReceiptV1, error)
 	ReleaseBusObjectiveEvidenceResponsibility(ctx context.Context, locator shared.BusObjectiveEvidenceResponsibilityV1) (shared.BusObjectiveEvidenceResponsibilityReceiptV1, error)
 	AcquirePendingStageDuty(ctx context.Context, operatorAddress string) error
+	// ReleaseTaskLiability releases one operator's reserved liability for a
+	// task before the task settles. Releasing a reservation that is already
+	// released, or that does not exist, changes nothing.
+	ReleaseTaskLiability(ctx context.Context, taskID []byte, duty shared.Duty, operatorAddress string, height uint64) error
 	// SetWorkerDispatchPause sets or clears one pause reason on the operator's
 	// service bond; it reports the reasons standing afterwards and whether
 	// anything changed.

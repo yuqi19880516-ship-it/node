@@ -334,6 +334,14 @@ func (k Keeper) loadSettlementInputs(ctx context.Context, taskKey types.TaskKey,
 		effectiveResult.FailureClass = types.TaskFailureClass_TASK_FAILURE_CLASS_WORKER_EVIDENCE_FAULT
 	}
 
+	if anchorPanelWithoutDecision(anchor) && effectiveResult.Verdict == types.TaskVerdict_TASK_VERDICT_PASS {
+		// The panel reached no decision. As for a verification round without
+		// consensus, the task is not verified: it fails without a fault, nobody
+		// is paid for it and the user is refunded.
+		effectiveResult.Verdict = types.TaskVerdict_TASK_VERDICT_NO_CONSENSUS
+		effectiveResult.FailureClass = types.TaskFailureClass_TASK_FAILURE_CLASS_INSUFFICIENT_VERIFIER
+	}
+
 	dutyBuilder, err := k.settlementDutyBuilder(ctx, selection, round1Assignment, height)
 	if err != nil {
 		return settlementInputs{}, err
@@ -760,11 +768,35 @@ func (k Keeper) applySettlementPlan(
 	if err := k.releaseTaskLiabilitiesForSettlement(ctx, inputs, height); err != nil {
 		return types.TaskSettlementState{}, err
 	}
-	if err := k.closeWorkerBatchTask(ctx, taskKey, held, inputs.Anchor != nil, anchorForfeitureOf(inputs.Anchor), height); err != nil {
+	forfeiture := anchorForfeitureOf(inputs.Anchor)
+	if inputs.Anchor == nil {
+		if frozen, err := k.ParamsForTask(ctx, taskKey); err == nil {
+			forfeiture = logprobForfeitureOf(inputs, frozen)
+		}
+	}
+	if err := k.closeWorkerBatchTask(ctx, taskKey, held, inputs.Anchor != nil, forfeiture, inputs.AnchorSlashWithheld, height); err != nil {
 		return types.TaskSettlementState{}, err
 	}
-	if err := k.payAnchorReauditFee(ctx, inputs, settlementID, height); err != nil {
+	settledValue, err := settledOrderValue(plan, inputs.Budget)
+	if err != nil {
+		return types.TaskSettlementState{}, err
+	}
+	frozen, err := k.ParamsForTask(ctx, taskKey)
+	if err != nil {
+		return types.TaskSettlementState{}, err
+	}
+	if err := k.settleWorkerQuota(ctx, frozen, inputs.Core, inputs.Assignment.WinnerWorker, settledValue, height); err != nil {
 		return types.TaskSettlementState{}, errorsmod.Wrap(types.ErrInvariantBroken, err.Error())
+	}
+	if err := k.forgetInputTokenStatement(ctx, taskKey, frozen); err != nil {
+		return types.TaskSettlementState{}, err
+	}
+	if inputs.Anchor != nil && anchorAuditBinds(*inputs.Anchor) && inputs.Anchor.TaskVerdict != types.AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT {
+		// A selected audit that did not end in REJECT is counted for the
+		// per-model brake here; a REJECT was counted where its slash is decided.
+		if _, _, err := k.countAnchorAudit(ctx, frozen, inputs.Core.ModelId, height, false); err != nil {
+			return types.TaskSettlementState{}, err
+		}
 	}
 
 	core := inputs.Core

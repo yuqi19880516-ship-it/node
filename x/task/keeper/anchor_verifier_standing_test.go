@@ -10,8 +10,7 @@ import (
 )
 
 const (
-	standingWindow  = uint64(5_000)
-	standingTrigger = uint32(2)
+	standingWindow = uint64(5_000)
 )
 
 func standingParams(params *types.TaskParamsV1) {
@@ -19,9 +18,6 @@ func standingParams(params *types.TaskParamsV1) {
 	v := &params.Verification
 	v.AnchorVerifierBondMultiple = 7
 	v.AnchorVerifierAllowanceWindowBlocks = standingWindow
-	v.AnchorVerifierMissTriggerCount = standingTrigger
-	v.AnchorVerifierMissWindowBlocks = 10 * latePeriod
-	v.AnchorVerifierWrongVoteSlashBps = 2_500
 }
 
 // newStandingFixture stages a proved panel audit with every standing rule on.
@@ -78,106 +74,20 @@ func TestVerifierAllowanceBoundsWhatABondAudits(t *testing.T) {
 	require.True(t, f.keeper.anchorVerifierStandingAllows(f.ctx, member, orderValue, 1, height, off), "without a multiple there is no allowance rule")
 }
 
-// A member that had the whole vote window and did not vote missed the round.
-// Misses count once per settlement period; every second period with a miss
-// suspends the operator for the whole next period, and no longer.
-func TestMissedVotesSuspendTheVerifierForOnePeriod(t *testing.T) {
-	f := newStandingFixture(t, 7)
-	first := f.assign(t)
-	silent := first.Members[2]
-	f.castVotes(t, first, first.AssignmentHeight+1, votePass, voteReject)
-	require.Empty(t, f.standing(t, silent).MissedPeriods, "the round is still open")
-	f.sweep(t, first.VoteDeadlineHeight+1)
-	standing := f.standing(t, silent)
-	require.Equal(t, []uint64{0}, standing.MissedPeriods)
-	require.Zero(t, standing.SuspendedUntilPeriod, "one period with a miss is below the trigger")
-	require.Empty(t, f.standing(t, first.Members[0]).MissedPeriods, "a member that voted did not miss")
-
-	// The same operator misses again in the same period, then in the next.
-	round := types.AnchorPanelRoundState{Members: []string{silent}, VoteDeadlineHeight: 10, ClosedHeight: 11}
-	require.NoError(t, f.keeper.noteAnchorPanelMisses(f.ctx, round, first.VoteDeadlineHeight+2, f.params))
-	require.Equal(t, []uint64{0}, f.standing(t, silent).MissedPeriods, "a period is counted once")
-	require.NoError(t, f.keeper.noteAnchorPanelMisses(f.ctx, round, latePeriod+5, f.params))
-	standing = f.standing(t, silent)
-	require.Equal(t, []uint64{0, 1}, standing.MissedPeriods)
-	require.Equal(t, uint32(1), standing.MissTriggersInWindow)
-	require.Equal(t, uint64(3), standing.SuspendedUntilPeriod)
-
-	allows := func(at uint64) bool {
-		return f.keeper.anchorVerifierStandingAllows(f.ctx, silent, 800, 1_000_000, at, f.params)
-	}
-	require.True(t, allows(latePeriod+6), "the suspension starts at the next period boundary")
-	require.False(t, allows(2*latePeriod))
-	require.False(t, allows(3*latePeriod-1))
-	require.True(t, allows(3*latePeriod), "one whole period, no longer")
-
-	// Misses older than the window are forgotten.
-	require.NoError(t, f.keeper.noteAnchorPanelMisses(f.ctx, round, 12*latePeriod, f.params))
-	require.Equal(t, []uint64{12}, f.standing(t, silent).MissedPeriods)
-	require.Zero(t, f.standing(t, silent).MissTriggersInWindow)
-	require.Empty(t, *f.faults, "a Verifier's miss is never the Worker's")
-}
-
-// A round that two members decide early did not give the third its whole
-// window: it is not counted as a miss. A member that says UNAVAILABLE while
-// the two others judged the material is.
-func TestEarlyDecisionIsNotAMissButContradictedUnavailableIs(t *testing.T) {
-	f := newStandingFixture(t, 6)
-	round := f.assign(t)
-	f.castVotes(t, round, round.AssignmentHeight+1, votePass, votePass)
-	require.NotZero(t, f.round(t).ClosedHeight)
-	require.Empty(t, f.standing(t, round.Members[2]).MissedPeriods)
-
-	g := newStandingFixture(t, 6)
-	round = g.assign(t)
-	g.castVotes(t, round, round.AssignmentHeight+1, voteUnavailable, votePass, votePass)
-	require.Equal(t, []uint64{0}, g.standing(t, round.Members[0]).MissedPeriods)
-	require.False(t, g.standing(t, round.Members[0]).Deactivated, "UNAVAILABLE is never a wrong vote")
-}
-
-// A member whose vote is the opposite of the final verdict the panel decided
-// is deactivated and drawn for nothing further. Members that voted with the
-// verdict are untouched.
-func TestWrongVoteDeactivatesTheVerifier(t *testing.T) {
+// A vote on the minority side of a round that stood costs nothing: the
+// member is neither deactivated nor slashed. Only a re-audit that overturns a
+// verdict makes a vote wrong.
+func TestMinorityVoteInAStandingRoundCostsNothing(t *testing.T) {
 	f := newStandingFixture(t, 6)
 	round := f.assign(t)
 	f.castVotes(t, round, round.AssignmentHeight+1, voteReject, votePass, votePass)
 	audit := f.reload(t)
-	require.False(t, f.standing(t, round.Members[0]).Deactivated, "nothing happens while the verdict is only published")
 	f.sweep(t, audit.PublicationEndHeight)
-	require.True(t, f.standing(t, round.Members[0]).Deactivated)
-	require.False(t, f.standing(t, round.Members[1]).Deactivated)
-	require.False(t, f.standing(t, round.Members[2]).Deactivated)
-	require.False(t, f.keeper.anchorVerifierStandingAllows(f.ctx, round.Members[0], 1, 1_000_000_000, audit.PublicationEndHeight, f.params))
-	// The sweep that visits the final audit again changes nothing.
-	require.NoError(t, f.keeper.retireAnchorPanelWork(f.ctx, f.taskKey, f.reload(t)))
-	require.Equal(t, 3, f.standingRows(t))
-}
-
-// A re-audit that overturns the published verdict makes the members that
-// voted for it wrong; a verdict no panel decided makes nobody wrong.
-func TestWrongVotesFollowOnlyAPanelDecision(t *testing.T) {
-	f := newStandingFixture(t, 9)
-	audit := f.publish(t, voteReject)
-	first := audit.PanelRounds[0]
-	_, err := f.server.RequestAnchorReaudit(f.at(int64(audit.ProvisionalHeight+1)), f.reauditMsg(f.operators[1], 1_000))
+	settlement, err := f.settleNow(t, audit.PublicationEndHeight+1)
 	require.NoError(t, err)
-	reaudit := f.assign(t)
-	f.castVotes(t, reaudit, reaudit.AssignmentHeight+1, votePass, votePass)
-	require.Equal(t, votePass, f.reload(t).TaskVerdict)
-	require.True(t, f.standing(t, first.Members[0]).Deactivated)
-	require.True(t, f.standing(t, first.Members[1]).Deactivated)
-	require.False(t, f.standing(t, reaudit.Members[0]).Deactivated)
-
-	// Two unavailable votes, no late submission: the audit ends LATE EXPIRED.
-	// The member that passed the proof it obtained is not wrong.
-	g := newStandingFixture(t, 6)
-	round := g.assign(t)
-	g.castVotes(t, round, round.AssignmentHeight+1, votePass, voteUnavailable, voteUnavailable)
-	deadline := g.reload(t).LateDeadlineHeight
-	g.sweep(t, deadline)
-	require.Equal(t, voteReject, g.reload(t).TaskVerdict)
-	require.False(t, g.standing(t, round.Members[0]).Deactivated)
+	f.requireAuditedPaid(t, settlement)
+	require.Empty(t, f.hubState.verifierFaults)
+	require.Equal(t, 3, f.standingRows(t), "only the allowance use is recorded")
 }
 
 // With the standing parameters at zero nothing is recorded and nobody is kept
@@ -200,4 +110,29 @@ func TestStandingIsOffByDefaultAndIsExported(t *testing.T) {
 	require.NoError(t, g.keeper.initGenesisAnchor(g.ctx, genesis))
 	require.Equal(t, shared.NewAmount(800), g.standing(t, round.Members[0]).AuditedValue)
 	require.ErrorContains(t, g.keeper.initGenesisAnchor(g.ctx, genesis), "duplicate")
+}
+
+// overturn publishes verdict, has a challenge round of other members decide the
+// opposite, and settles the task. It returns the first round and the opener.
+func (f *anchorPanelFixture) overturn(t *testing.T, published types.AnchorVerdictV1) (types.AnchorPanelRoundState, string) {
+	t.Helper()
+	audit := f.publish(t, published)
+	first := audit.PanelRounds[0]
+	opener := challengeOpener()
+	if f.hubState.ledger == nil {
+		f.withChallengeLedger()
+	}
+	_, err := f.server.OpenChallengeRound(f.at(int64(audit.ProvisionalHeight+1)), f.challengeMsg(opener, 1_000))
+	require.NoError(t, err)
+	reaudit := f.assign(t)
+	opposite := votePass
+	if published == votePass {
+		opposite = voteReject
+	}
+	f.castVotes(t, reaudit, reaudit.AssignmentHeight+1, opposite, opposite)
+	audit = f.reload(t)
+	require.Equal(t, opposite, audit.TaskVerdict)
+	_, err = f.settleNow(t, audit.ResultHeight+1)
+	require.NoError(t, err)
+	return first, opener
 }

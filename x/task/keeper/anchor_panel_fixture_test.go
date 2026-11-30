@@ -3,6 +3,8 @@ package keeper
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"testing"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -32,6 +34,22 @@ type panelHubState struct {
 	badSig     map[string]bool
 	// paused holds the dispatch pause reasons per operator.
 	paused map[string]uint32
+	// verifierFaults records the Verifier-duty faults applied through the
+	// Hub's task role fault entry, in order.
+	verifierFaults []hubtypes.TaskRoleFaultFact
+	// reservations is the Verifier liability per operator; reserveRequests
+	// records what was asked; noReserve makes the Hub refuse an operator's
+	// reservation; required is the liability a bond snapshot reports.
+	reservations    map[string]hubtypes.LiabilityStatus
+	reserveRequests []hubtypes.FrozenFactLiabilityRequest
+	noReserve       map[string]bool
+	required        uint64
+	// faultRefused makes the Hub refuse an operator's Verifier-duty fault.
+	faultRefused map[string]bool
+	// effects records the round effects applied through the Hub's
+	// round-effect entry, in order; ledger, when set, moves their money.
+	effects []hubtypes.RoundEconomicEffectApplyRequest
+	ledger  *challengeLedger
 }
 
 // panelHubStub adds a populated candidate pool and audit-capable operators to
@@ -66,6 +84,70 @@ func (s panelHubStub) SetWorkerDispatchPause(_ context.Context, operator string,
 	}
 	s.state.paused[operator] = after
 	return after, after != before, nil
+}
+
+// SettleWorkerQuota accepts the quota release of a settled task: the panel
+// tests run with a settlement period and no quota.
+func (panelHubStub) SettleWorkerQuota(context.Context, string, uint64, uint64, uint64, uint64) error {
+	return nil
+}
+
+func (s panelHubStub) ReserveTaskLiabilityFromFrozenFact(_ context.Context, request hubtypes.FrozenFactLiabilityRequest) (hubtypes.TaskLiabilityReservationState, error) {
+	if s.state.noReserve[request.OperatorAddress] || request.RequiredTaskLiability == 0 || request.Duty != shared.DutyVerifier {
+		return hubtypes.TaskLiabilityReservationState{}, context.Canceled
+	}
+	s.state.reserveRequests = append(s.state.reserveRequests, request)
+	s.state.reservations[request.OperatorAddress] = hubtypes.TaskLiabilityStatusReserved
+	return hubtypes.TaskLiabilityReservationState{
+		TaskId: request.TaskID, OperatorAddress: request.OperatorAddress, Duty: request.Duty,
+		ReservedAmount: request.RequiredTaskLiability, Status: hubtypes.TaskLiabilityStatusReserved,
+	}, nil
+}
+
+func (s panelHubStub) GetTaskLiabilityReservation(_ context.Context, taskID []byte, duty shared.Duty, operator string) (hubtypes.TaskLiabilityReservationSnapshot, error) {
+	status, ok := s.state.reservations[operator]
+	if !ok || duty != shared.DutyVerifier {
+		return hubtypes.TaskLiabilityReservationSnapshot{}, context.Canceled
+	}
+	return hubtypes.TaskLiabilityReservationSnapshot{
+		TaskID: taskID, OperatorAddress: operator, Duty: duty, ReservedAmount: s.state.required, Status: status,
+	}, nil
+}
+
+func (s panelHubStub) ReleaseTaskLiability(_ context.Context, _ []byte, _ shared.Duty, operator string, _ uint64) error {
+	if s.state.reservations[operator] == hubtypes.TaskLiabilityStatusReserved {
+		s.state.reservations[operator] = hubtypes.TaskLiabilityStatusReleased
+	}
+	return nil
+}
+
+func (s panelHubStub) ReleaseTaskLiabilities(context.Context, string, string, uint64) error {
+	for operator, status := range s.state.reservations {
+		if status == hubtypes.TaskLiabilityStatusReserved {
+			s.state.reservations[operator] = hubtypes.TaskLiabilityStatusReleased
+		}
+	}
+	return nil
+}
+
+// ApplyTaskRoleFault keeps the Verifier-duty faults apart from the Worker's and
+// closes the faulted reservation, as the Hub does.
+func (s panelHubStub) ApplyTaskRoleFault(ctx context.Context, fact hubtypes.TaskRoleFaultFact) (hubtypes.RoleFaultState, error) {
+	if fact.Duty != shared.DutyVerifier {
+		return s.anchorOnlyHubStub.ApplyTaskRoleFault(ctx, fact)
+	}
+	for _, recorded := range s.state.verifierFaults {
+		if recorded.OperatorAddress == fact.OperatorAddress && recorded.FaultType == fact.FaultType {
+			// The same fault again: the Hub returns the recorded one.
+			return stubAppliedRoleFault(fact), nil
+		}
+	}
+	if s.state.faultRefused[fact.OperatorAddress] || s.state.reservations[fact.OperatorAddress] != hubtypes.TaskLiabilityStatusReserved {
+		return hubtypes.RoleFaultState{}, context.Canceled
+	}
+	s.state.reservations[fact.OperatorAddress] = hubtypes.TaskLiabilityStatusSlashed
+	s.state.verifierFaults = append(s.state.verifierFaults, fact)
+	return stubAppliedRoleFault(fact), nil
 }
 
 func (s panelHubStub) AcquirePendingStageDuty(_ context.Context, operator string) error {
@@ -135,6 +217,7 @@ func (s panelHubStub) GetServiceBond(_ sdk.Context, address sdk.AccAddress, _ ui
 	return hubtypes.ServiceBondSnapshot{
 		OperatorAddress: address.String(), Status: hubtypes.ServiceBondStatusActive,
 		ActiveBond: bond, EffectiveActiveBond: bond, AvailableBond: bond, BondVersion: 1,
+		RequiredTaskLiability: s.state.required,
 	}, true
 }
 
@@ -144,6 +227,12 @@ func (s panelHubStub) GetRoleScoringSnapshot(_ sdk.Context, address sdk.AccAddre
 		score = override
 	}
 	return hubtypes.RoleScoringSnapshot{PerformanceScorePpm: score, PerformanceVersion: hubtypes.PerformanceScoreMethodVersionV1}, nil
+}
+
+func (panelHubStub) GetCortexNode(_ sdk.Context, address sdk.AccAddress) (hubtypes.CortexNodeSnapshot, bool) {
+	return hubtypes.CortexNodeSnapshot{
+		OperatorAddress: address.String(), ServiceAuthorizationNonce: 7, ServiceKeyStatus: hubtypes.ServiceKeyStatusActive,
+	}, true
 }
 
 func (s panelHubStub) VerifyCurrentCortexServiceDigest(_ context.Context, operator string, _, _ []byte, _ uint64) error {
@@ -157,6 +246,51 @@ func (s panelHubStub) GetHubParams(ctx sdk.Context) hubtypes.HubParamsSnapshot {
 	params := s.anchorOnlyHubStub.GetHubParams(ctx)
 	params.MinValidatorSeparation = s.state.separation
 	return params
+}
+
+// ApplyRoundEconomicEffect does the Hub's pool arithmetic: a service slash
+// credits the pool, the opener's recovery and the treasury residual debit it.
+func (s panelHubStub) ApplyRoundEconomicEffect(_ context.Context, req hubtypes.RoundEconomicEffectApplyRequest) (hubtypes.RoundEconomicEffectApplyReceipt, error) {
+	requested, _ := shared.ParseAmount(req.Effect.RequestedAmount)
+	pool, _ := shared.ParseAmount(req.EffectPoolBalance)
+	if req.VerifyRound != types.ChallengeVerifyRoundV1 || len(req.RoundID) != types.Hash32Len {
+		return hubtypes.RoundEconomicEffectApplyReceipt{}, context.Canceled
+	}
+	applied := requested
+	switch req.Effect.EffectKind {
+	case shared.RoundEconomicEffectKindV1_ROUND_ECONOMIC_EFFECT_KIND_V1_SERVICE_SLASH:
+		// The Hub refuses a slash effect with index 0.
+		if req.Effect.EffectIndex == 0 || len(req.EvidenceDigest) != types.Hash32Len || s.state.faultRefused[req.Effect.GetSourceAddress()] {
+			return hubtypes.RoundEconomicEffectApplyReceipt{}, context.Canceled
+		}
+		if s.state.reservations[req.Effect.GetSourceAddress()] != hubtypes.TaskLiabilityStatusReserved {
+			return hubtypes.RoundEconomicEffectApplyReceipt{}, context.Canceled
+		}
+		// The Hub records the round-divergence fault before it slashes.
+		s.state.reservations[req.Effect.GetSourceAddress()] = hubtypes.TaskLiabilityStatusSlashed
+		s.state.verifierFaults = append(s.state.verifierFaults, hubtypes.TaskRoleFaultFact{
+			TaskID: req.TaskID, OperatorAddress: req.Effect.GetSourceAddress(), Duty: req.Duty,
+			FaultType: hubtypes.FaultTypeRoundDivergence, EvidenceDigest: req.EvidenceDigest, Height: req.Height,
+		})
+		pool += applied
+		s.state.ledger.move("bond/"+req.Effect.GetSourceAddress(), shared.TaskChallengeEffectModuleName, applied)
+	case shared.RoundEconomicEffectKindV1_ROUND_ECONOMIC_EFFECT_KIND_V1_OPENER_COST_RECOVERY:
+		applied = min(requested, pool)
+		pool -= applied
+		s.state.ledger.move(shared.TaskChallengeEffectModuleName, req.Effect.GetDestinationAddress(), applied)
+	case shared.RoundEconomicEffectKindV1_ROUND_ECONOMIC_EFFECT_KIND_V1_TREASURY_RESIDUAL:
+		applied = min(requested, pool)
+		pool -= applied
+		s.state.ledger.move(shared.TaskChallengeEffectModuleName, hubtypes.TreasuryModuleName, applied)
+	default:
+		return hubtypes.RoundEconomicEffectApplyReceipt{}, context.Canceled
+	}
+	s.state.effects = append(s.state.effects, req)
+	return hubtypes.RoundEconomicEffectApplyReceipt{
+		EffectIndex: req.Effect.EffectIndex, EffectKind: req.Effect.EffectKind,
+		RequestedAmount: req.Effect.RequestedAmount, AppliedAmount: shared.NewAmount(applied),
+		UnfilledAmount: shared.NewAmount(requested - applied), EffectPoolBalance: shared.NewAmount(pool),
+	}, nil
 }
 
 type anchorPanelFixture struct {
@@ -192,11 +326,20 @@ func newAnchorPanelFixtureBeforeProof(t *testing.T, bond uint64, candidates int)
 // task's parameters adjusted by tune before the task freezes them.
 func newTunedAnchorPanelFixture(t *testing.T, bond uint64, candidates int, tune func(*types.TaskParamsV1), prepare ...func(*anchorOnlyFixture)) *anchorPanelFixture {
 	t.Helper()
-	base := newAnchorOnlyFixture(t, bond, true)
+	return newAnchorPanelFixtureWithSchema(t, bond, candidates, shared.WorkerAnchorCommitmentSchemaVersionV1, tune, prepare...)
+}
+
+// newAnchorPanelFixtureWithSchema is newTunedAnchorPanelFixture with the
+// commitment schema version of the Profile's anchor requirement chosen by the
+// caller: version 2 is sampled in two steps.
+func newAnchorPanelFixtureWithSchema(t *testing.T, bond uint64, candidates int, schemaVersion uint32, tune func(*types.TaskParamsV1), prepare ...func(*anchorOnlyFixture)) *anchorPanelFixture {
+	t.Helper()
+	base := newAnchorOnlyFixtureWithSchema(t, bond, true, schemaVersion)
 	state := &panelHubState{
 		slots: map[uint32]string{0: base.worker}, notAudit: map[string]bool{}, stale: map[string]bool{}, lowBond: map[string]bool{},
 		waiting: map[string]bool{}, tombstoned: map[string]bool{}, score: map[string]uint64{}, duties: map[string]int{},
 		beaconRefs: map[uint64]int{}, noBeacon: map[int64]bool{}, badSig: map[string]bool{}, paused: map[string]uint32{},
+		reservations: map[string]hubtypes.LiabilityStatus{}, noReserve: map[string]bool{}, required: 10_000,
 	}
 	f := &anchorPanelFixture{anchorOnlyFixture: base, hubState: state}
 	base.hub.pool.SlotCapacity = 16
@@ -348,17 +491,109 @@ func (f *anchorPanelFixture) voteMsg(round types.AnchorPanelRoundState, member s
 	return msg
 }
 
-// vote casts the listed verdicts, one per member in member order, at height.
-func (f *anchorPanelFixture) castVotes(t *testing.T, round types.AnchorPanelRoundState, height uint64, verdicts ...types.AnchorVerdictV1) *types.MsgSubmitAnchorPanelVoteResponse {
+// panelVoteOutcome is what casting verdicts left of the round.
+type panelVoteOutcome struct {
+	RoundResult types.AnchorVerdictV1
+	RoundClosed bool
+	// Height is the height the verdicts were revealed at.
+	Height uint64
+}
+
+// commitDeadline is the last height a member of round may commit at.
+func (f *anchorPanelFixture) commitDeadline(t *testing.T, round types.AnchorPanelRoundState) uint64 {
 	t.Helper()
-	var last *types.MsgSubmitAnchorPanelVoteResponse
-	for i, verdict := range verdicts {
-		response, err := f.server.SubmitAnchorPanelVote(f.at(int64(height)), f.voteMsg(round, round.Members[i], verdict))
-		require.NoError(t, err)
-		last = response
+	params, err := f.keeper.ParamsForTask(f.ctx, types.NewTaskKey(f.taskID))
+	require.NoError(t, err)
+	return round.VoteDeadlineHeight - anchorPanelRevealWindow(params)
+}
+
+// panelSalt is the salt a member commits with in round.
+func panelSalt(round types.AnchorPanelRoundState, member string) []byte {
+	salt := sha256.Sum256([]byte(fmt.Sprintf("salt/%d/%s", round.PanelRound, member)))
+	return salt[:]
+}
+
+// resultMsg is the receipt with which member reveals the verdict voteMsg
+// describes.
+func (f *anchorPanelFixture) resultMsg(t *testing.T, round types.AnchorPanelRoundState, member string, verdict types.AnchorVerdictV1) types.ResultReceiptV3 {
+	t.Helper()
+	vote := f.voteMsg(round, member, verdict)
+	proofVerdict := types.ProofVerdictResultV1{
+		OpeningHash: vote.OpeningHash, ProofHash: vote.ProofHash, Verdict: verdict, Verdicts: vote.Verdicts,
 	}
-	f.reload(t)
-	return last
+	root, err := types.ProofVerdictResultDigest(sdkChainID(f.ctx), f.taskID, round.PanelRound, member, proofVerdict)
+	require.NoError(t, err)
+	assignment, err := f.keeper.ReadTaskAssignment(f.ctx, types.NewTaskKey(f.taskID))
+	require.NoError(t, err)
+	zero := make([]byte, types.Hash32Len)
+	return types.ResultReceiptV3{
+		SchemaVersion: types.ResultReceiptSchemaVersionV3, ChainId: sdkChainID(f.ctx), TaskId: f.taskID,
+		VerifyRound: round.PanelRound, VerifierOperatorAddress: member, ServiceAuthorizationNonce: 7,
+		GenerationParamsDigest: assignment.GenerationParamsDigest, MetricRoot: zero, AggregateProofHash: zero,
+		VerifierEvidenceBundleHash: zero, VerifierEvidenceKeyCommitment: zero,
+		Salt: panelSalt(round, member), ExpiryHeight: 1 << 40, ServiceSignature: bytes.Repeat([]byte{7}, 64),
+		VerifierValueRoot: root[:], ProofVerdict: &proofVerdict,
+	}
+}
+
+// commitMsg is the commit that resultMsg opens.
+func (f *anchorPanelFixture) commitMsg(t *testing.T, round types.AnchorPanelRoundState, member string, verdict types.AnchorVerdictV1) types.VerifyCommitV1 {
+	t.Helper()
+	receipt := f.resultMsg(t, round, member, verdict)
+	core, err := f.keeper.TaskCore.Get(f.ctx, types.NewTaskKey(f.taskID))
+	require.NoError(t, err)
+	hash, err := types.ResultCommitmentHash(sdkChainID(f.ctx), f.taskID, core.AcceptedTaskHash, round.PanelRound, member,
+		receipt.VerifierValueRoot, receipt.Salt)
+	require.NoError(t, err)
+	return types.VerifyCommitV1{
+		SchemaVersion: 1, ChainId: sdkChainID(f.ctx), TaskId: f.taskID, VerifyRound: round.PanelRound,
+		VerifierOperatorAddress: member, ServiceAuthorizationNonce: 7, CommitHash: hash[:], ExpiryHeight: 1 << 40,
+		ServiceSignature: bytes.Repeat([]byte{9}, 64),
+	}
+}
+
+// commit sends member's commit of verdict at height.
+func (f *anchorPanelFixture) commit(t *testing.T, round types.AnchorPanelRoundState, member string, verdict types.AnchorVerdictV1, height uint64) error {
+	t.Helper()
+	_, err := f.server.SubmitVerifyCommit(f.at(int64(height)), &types.MsgSubmitVerifyCommit{
+		Commit: f.commitMsg(t, round, member, verdict), SubmitterAddress: member,
+	})
+	return err
+}
+
+// reveal sends member's result revealing verdict at height.
+func (f *anchorPanelFixture) reveal(t *testing.T, round types.AnchorPanelRoundState, member string, verdict types.AnchorVerdictV1, height uint64) error {
+	t.Helper()
+	_, err := f.server.SubmitVerifyResult(f.at(int64(height)), &types.MsgSubmitVerifyResult{
+		Receipt: f.resultMsg(t, round, member, verdict), SubmitterAddress: member,
+	})
+	return err
+}
+
+// castVotes has the first len(verdicts) members commit their verdict at height
+// and reveal it: at height when every member takes part (the reveal phase
+// starts with the last commit), otherwise in the block after the commit
+// deadline. The round closes with the last reveal.
+func (f *anchorPanelFixture) castVotes(t *testing.T, round types.AnchorPanelRoundState, height uint64, verdicts ...types.AnchorVerdictV1) *panelVoteOutcome {
+	t.Helper()
+	for i, verdict := range verdicts {
+		require.NoError(t, f.commit(t, round, round.Members[i], verdict, height))
+	}
+	revealAt := height
+	if len(verdicts) < len(round.Members) {
+		revealAt = f.commitDeadline(t, round) + 1
+	}
+	for i, verdict := range verdicts {
+		require.NoError(t, f.reveal(t, round, round.Members[i], verdict, revealAt))
+	}
+	audit := f.reload(t)
+	outcome := &panelVoteOutcome{Height: revealAt}
+	for _, stored := range audit.PanelRounds {
+		if stored.PanelRound == round.PanelRound {
+			outcome.RoundResult, outcome.RoundClosed = stored.Result, stored.ClosedHeight != 0
+		}
+	}
+	return outcome
 }
 
 // requireNoPanelWork asserts that nothing of the panel's working state is left.
@@ -394,4 +629,18 @@ func (f *anchorPanelFixture) requireAuditedPaid(t *testing.T, settlement types.T
 	maintenance := gross * uint64(f.maintenance) / 10_000
 	require.Equal(t, shared.NewAmount(gross-maintenance), settlement.WorkerNet)
 	require.Empty(t, *f.faults, "an honest Worker is never faulted")
+}
+
+// requireUnverifiedRefunded asserts the settlement of a task whose panel
+// audit reached no decision: the task fails without a fault, the Worker and
+// the panel members are paid nothing, and the user gets its reservation back.
+func (f *anchorPanelFixture) requireUnverifiedRefunded(t *testing.T, settlement types.TaskSettlementState) {
+	t.Helper()
+	require.Equal(t, types.TaskVerdict_TASK_VERDICT_NO_CONSENSUS, settlement.Verdict)
+	require.Equal(t, types.TaskFailureClass_TASK_FAILURE_CLASS_INSUFFICIENT_VERIFIER, settlement.FailureClass)
+	require.Equal(t, shared.NewAmount(0), settlement.WorkerGross)
+	require.Equal(t, shared.NewAmount(0), settlement.WorkerNet)
+	require.Zero(t, settlement.VerifierPayoutCount)
+	require.Equal(t, shared.NewAmount(f.reserved), settlement.RefundAmount)
+	require.Empty(t, *f.faults, "no decision is nobody's fault: the Worker is not penalised")
 }

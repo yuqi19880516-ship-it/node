@@ -153,6 +153,12 @@ func (app *App) ensureRoundSlashReferences(ctx context.Context) error {
 			continue
 		}
 		if _, exists := expected[string(row.SourceId)+string(shared.Uint32BE(row.EffectIndex))]; !exists {
+			// The divergence slash of a panel challenge is applied at the
+			// task's settlement and has no round-effect row; the audit row
+			// names the round and the members it was taken from.
+			if app.TaskKeeper.AnchorPanelChallengeSlash(ctx, row.GetTaskId(), row.SourceId, row.OperatorAddress) {
+				continue
+			}
 			return fmt.Errorf("Hub challenge slash has no applied Task effect")
 		}
 	}

@@ -52,6 +52,9 @@ func (s ServiceBondState) Validate() error {
 	if s.EffectiveActiveBond > s.ActiveBond {
 		return fmt.Errorf("service bond effective_active_bond exceeds active_bond")
 	}
+	if err := validateDispatchPause(s); err != nil {
+		return err
+	}
 	// reserved_liability is deliberately NOT bounded here. A layer-1
 	// slash reduces active_bond without subtracting reserved_liability,
 	// so "reserved_liability > effective_active_bond" is a reachable, legal state
@@ -426,7 +429,8 @@ func isValidModelSupportActivationKind(kind ModelSupportActivationKind) bool {
 }
 
 func isValidFaultKind(kind shared.FaultKind) bool {
-	if kind == shared.FaultKind_FAULT_KIND_WORKER_DISPATCH_INELIGIBLE || kind == shared.FaultKind_FAULT_KIND_WORKER_DISPATCH_CONTRADICTION {
+	switch kind {
+	case shared.FaultKind_FAULT_KIND_WORKER_DISPATCH_INELIGIBLE, shared.FaultKind_FAULT_KIND_WORKER_DISPATCH_CONTRADICTION:
 		return true
 	}
 	return kind >= shared.FaultKind_FAULT_KIND_TIMEOUT && kind <= shared.FaultKind_FAULT_KIND_WORKER_VALUES_INVALID

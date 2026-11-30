@@ -31,19 +31,19 @@ func panelRound(kind types.AnchorPanelRoundKindV1, votes ...types.AnchorVerdictV
 	return round
 }
 
-// Every combination of three members each voting nothing, PASS, REJECT or
-// UNAVAILABLE, before and after the deadline, against the rule stated in words.
-func TestPanelRoundResultOverEveryVoteCombination(t *testing.T) {
+// Every combination of three members each revealing nothing, PASS, REJECT or
+// UNAVAILABLE, against the rule stated in words: the verdict two of the three
+// drawn members revealed, otherwise no decision.
+func TestPanelRevealedResultOverEveryCombination(t *testing.T) {
 	initial := types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_INITIAL
 	for _, a := range panelVoteValues {
 		for _, b := range panelVoteValues {
 			for _, c := range panelVoteValues {
-				round := panelRound(initial, a, b, c)
 				count := map[types.AnchorVerdictV1]int{}
 				for _, v := range []types.AnchorVerdictV1{a, b, c} {
 					count[v]++
 				}
-				var want types.AnchorVerdictV1
+				want := pvInconc
 				switch {
 				case count[pvReject] >= 2:
 					want = pvReject
@@ -52,46 +52,30 @@ func TestPanelRoundResultOverEveryVoteCombination(t *testing.T) {
 				case count[pvPass] >= 2:
 					want = pvPass
 				}
-				name := fmt.Sprintf("%d-%d-%d", a, b, c)
-				before := anchorPanelRoundResult(round, 2, 200)
-				after := anchorPanelRoundResult(round, 2, 201)
-				if want != pvNone {
-					require.Equal(t, want, before, "%s: two equal votes decide at once", name)
-					require.Equal(t, want, after, "%s: and the deadline does not change it", name)
-					continue
-				}
-				require.Equal(t, pvInconc, after, "%s: no two equal votes by the deadline is inconclusive", name)
-				if count[pvNone] == 0 {
-					require.Equal(t, pvInconc, before, "%s: three different votes cannot change by waiting", name)
-				} else {
-					require.Equal(t, pvNone, before, "%s: the round stays open until the deadline", name)
-				}
+				require.Equal(t, want, anchorPanelRevealedResult(panelRound(initial, a, b, c)), "%d-%d-%d", a, b, c)
 			}
 		}
 	}
 }
 
-func TestPanelRoundResultNeverLetsAMinorityOrABadShapeDecide(t *testing.T) {
+// The threshold is ceil(2N/3) of the drawn members, whatever the panel size.
+func TestPanelRevealedResultUsesTheVerificationThreshold(t *testing.T) {
 	initial := types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_INITIAL
-	// One vote never decides a panel of three.
-	for _, v := range []types.AnchorVerdictV1{pvPass, pvReject, pvUnavai} {
-		require.Equal(t, pvNone, anchorPanelRoundResult(panelRound(initial, v, pvNone, pvNone), 2, 150))
-	}
-	// No members drawn, a zero threshold, or a threshold above the panel: inconclusive, whatever was voted.
-	require.Equal(t, pvInconc, anchorPanelRoundResult(panelRound(initial), 2, 150))
-	require.Equal(t, pvInconc, anchorPanelRoundResult(panelRound(initial, pvReject, pvReject, pvReject), 0, 150))
-	require.Equal(t, pvInconc, anchorPanelRoundResult(panelRound(initial, pvReject, pvReject, pvReject), 4, 150))
-	// A threshold at half of a panel of four cannot make both PASS and REJECT win.
-	require.Equal(t, pvInconc, anchorPanelRoundResult(panelRound(initial, pvPass, pvPass, pvReject, pvReject), 2, 150))
+	// No members drawn: no decision.
+	require.Equal(t, pvInconc, anchorPanelRevealedResult(panelRound(initial)))
+	// One member: its verdict decides. Two members: both are needed.
+	require.Equal(t, pvReject, anchorPanelRevealedResult(panelRound(initial, pvReject)))
+	require.Equal(t, pvInconc, anchorPanelRevealedResult(panelRound(initial, pvReject, pvNone)))
+	require.Equal(t, pvPass, anchorPanelRevealedResult(panelRound(initial, pvPass, pvPass)))
+	// Four members need three, five need four.
+	require.Equal(t, pvInconc, anchorPanelRevealedResult(panelRound(initial, pvPass, pvPass, pvReject, pvReject)))
+	require.Equal(t, pvPass, anchorPanelRevealedResult(panelRound(initial, pvPass, pvPass, pvPass, pvReject)))
+	require.Equal(t, pvInconc, anchorPanelRevealedResult(panelRound(initial, pvPass, pvPass, pvPass, pvReject, pvNone)))
+	require.Equal(t, pvPass, anchorPanelRevealedResult(panelRound(initial, pvPass, pvPass, pvPass, pvPass, pvNone)))
 	// A vote row of an operator that is not a member is not counted.
 	round := panelRound(initial, pvReject, pvNone, pvNone)
 	round.Votes = append(round.Votes, types.AnchorPanelVoteState{VerifierOperatorAddress: "stranger", Verdict: pvReject})
-	require.Equal(t, pvNone, anchorPanelRoundResult(round, 2, 150))
-	// A closed round reports what it closed with.
-	closed := panelRound(initial, pvPass, pvPass, pvNone)
-	closed.ClosedHeight, closed.Result = 160, pvPass
-	closed.Votes = nil
-	require.Equal(t, pvPass, anchorPanelRoundResult(closed, 2, 999))
+	require.Equal(t, pvInconc, anchorPanelRevealedResult(round))
 	require.True(t, validAnchorPanelShape(3, 2))
 	require.True(t, validAnchorPanelShape(1, 1))
 	require.False(t, validAnchorPanelShape(0, 0))
@@ -102,7 +86,6 @@ func TestPanelRoundResultNeverLetsAMinorityOrABadShapeDecide(t *testing.T) {
 
 func TestPanelStepAfterEachRoundKindAndResult(t *testing.T) {
 	initial := types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_INITIAL
-	retry := types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_RETRY
 	reaudit := types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_REAUDIT
 	unavailable := types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_UNAVAILABLE
 	inconclusive := types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE
@@ -117,11 +100,7 @@ func TestPanelStepAfterEachRoundKindAndResult(t *testing.T) {
 		{initial, pvPass, anchorPanelStepProvisional, none},
 		{initial, pvReject, anchorPanelStepProvisional, none},
 		{initial, pvUnavai, anchorPanelStepWorkerTimeout, unavailable},
-		{initial, pvInconc, anchorPanelStepRetry, none},
-		{retry, pvPass, anchorPanelStepProvisional, none},
-		{retry, pvReject, anchorPanelStepProvisional, none},
-		{retry, pvUnavai, anchorPanelStepWorkerTimeout, unavailable},
-		{retry, pvInconc, anchorPanelStepWorkerTimeout, inconclusive},
+		{initial, pvInconc, anchorPanelStepNoVerdict, inconclusive},
 		{reaudit, pvNone, anchorPanelStepNone, none},
 		{reaudit, pvPass, anchorPanelStepReauditDone, none},
 		{reaudit, pvReject, anchorPanelStepReauditDone, none},
@@ -153,33 +132,6 @@ func TestReauditOutcomeOverEveryPair(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestPanelMissedMembersOverEveryVoteCombination(t *testing.T) {
-	initial := types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_INITIAL
-	obtained := func(v types.AnchorVerdictV1) bool { return v == pvPass || v == pvReject }
-	for _, a := range panelVoteValues {
-		for _, b := range panelVoteValues {
-			for _, c := range panelVoteValues {
-				votes := []types.AnchorVerdictV1{a, b, c}
-				var want []string
-				for i, v := range votes {
-					others := true
-					for j, o := range votes {
-						if j != i && !obtained(o) {
-							others = false
-						}
-					}
-					if v == pvNone || (v == pvUnavai && others) {
-						want = append(want, fmt.Sprintf("verifier-%d", i))
-					}
-				}
-				require.Equal(t, want, anchorPanelMissedMembers(panelRound(initial, a, b, c)), "%d-%d-%d", a, b, c)
-			}
-		}
-	}
-	// A single-member panel has nobody to contradict "cannot download".
-	require.Empty(t, anchorPanelMissedMembers(panelRound(initial, pvUnavai)))
 }
 
 func TestPanelWrongVotersNeverIncludeUnavailableOrTheWinningSide(t *testing.T) {

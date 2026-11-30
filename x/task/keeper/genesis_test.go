@@ -431,3 +431,52 @@ func TestGenesisV03RejectedImportLeavesNoTaskWrites(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, has)
 }
+
+// The commit and result rows of an anchor-audit panel round are scoped by the
+// audit row: genesis accepts them for a drawn member of that round without a
+// stored Verifier assignment, refuses them otherwise, and the revealed proof
+// verdict survives the round trip.
+func TestPanelRoundCommitRowsAreScopedByTheAuditRow(t *testing.T) {
+	f := initFixture(t)
+	input := verifierReadyGenesisV1(t, genesisChainID(f))
+	taskID := input.TaskCores[0].TaskId
+	member := input.VerifierAssignments[0].SelectedVerifiers[0].OperatorAddress
+	const panelRound = uint32(3)
+	commitHash, err := types.DeriveCommitKey(genesisChainID(f), taskID, panelRound, member)
+	require.NoError(t, err)
+	input.Commits = []types.CommitState{{
+		CommitKey: commitHash[:], TaskId: taskID, VerifyRound: panelRound, VerifierOperatorAddress: member,
+		CommitHash:          bytes.Repeat([]byte{0x98}, types.Hash32Len),
+		CommitSigningDigest: bytes.Repeat([]byte{0x99}, types.Hash32Len),
+		SignatureDigest:     bytes.Repeat([]byte{0x9a}, types.Hash32Len),
+		CommitHeight:        29, Status: types.CommitStatusV1_COMMIT_STATUS_V1_ACCEPTED,
+	}}
+	input.ResultReceipts = []types.ResultReceiptState{{
+		CommitKey: commitHash[:], TaskId: taskID, VerifyRound: panelRound, VerifierOperatorAddress: member,
+		AcceptedHeight: 31,
+		ProofVerdict: &types.ProofVerdictResultV1{
+			OpeningHash: bytes.Repeat([]byte{0x0c}, types.Hash32Len), ProofHash: bytes.Repeat([]byte{0x0d}, types.Hash32Len),
+			Verdict:  types.AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT,
+			Verdicts: []types.AnchorPositionVerdictV1{{Position: 4, Verdict: types.AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT, Reason: "band"}},
+		},
+	}}
+	require.ErrorContains(t, input.Validate(), "references missing verifier assignment")
+
+	audit := types.AnchorAuditState{
+		TaskId: taskID, AuditMode: types.AnchorAuditModePanel,
+		PanelRounds: []types.AnchorPanelRoundState{{PanelRound: panelRound, Members: []string{genesisWorker}}},
+	}
+	input.AnchorAudits = []types.AnchorAuditState{audit}
+	require.ErrorContains(t, input.Validate(), "references missing verifier assignment", "the operator is not a member of the round")
+	input.AnchorAudits[0].PanelRounds[0].Members = []string{member}
+	input.AnchorAudits[0].AuditMode = 1
+	require.ErrorContains(t, input.Validate(), "references missing verifier assignment", "the audit is not decided by a panel")
+	input.AnchorAudits[0].AuditMode = types.AnchorAuditModePanel
+	require.NoError(t, input.Validate())
+
+	key := types.NewCommitKey(commitHash[:])
+	require.NoError(t, f.keeper.WriteResultReceipt(f.ctx, key, input.ResultReceipts[0]))
+	stored, err := f.keeper.ReadResultReceipt(f.ctx, key)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(input.ResultReceipts[0].ProofVerdict, stored.ProofVerdict))
+}

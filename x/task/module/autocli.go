@@ -339,6 +339,11 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					Short:     "Record the winner Worker's proof package over its anchor opening (ADR-0040 v2)",
 				},
 				{
+					RpcMethod: "SubmitAnchorCommitmentList",
+					Use:       "submit-anchor-commitment-list",
+					Short:     "Record the winner Worker's commitment-list hash for a task selected by two-step anchor sampling",
+				},
+				{
 					RpcMethod: "SubmitAnchorAuditResult",
 					Use:       "submit-anchor-audit-result",
 					Short:     "Record a selected Verifier's advisory anchor audit verdicts (ADR-0040 v1)",
@@ -356,12 +361,12 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 				{
 					RpcMethod: "SubmitAnchorPanelVote",
 					Use:       "submit-anchor-panel-vote",
-					Short:     "Record a panel Verifier's vote on a Worker's anchor proof: holds, does not hold, or cannot download",
+					Short:     "Refused: a panel Verifier commits its proof verdict with submit-verify-commit and reveals it with submit-verify-result",
 				},
 				{
 					RpcMethod: "RequestAnchorReaudit",
 					Use:       "request-anchor-reaudit",
-					Short:     "Pay for one re-audit of a provisional anchor verdict by three other Verifiers",
+					Short:     "Not accepted: a published panel verdict is challenged with open-challenge-round",
 				},
 				{
 					RpcMethod: "ReleaseAnchorBrake",
@@ -409,7 +414,7 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 				{
 					RpcMethod: "OpenChallengeRound",
 					Use:       "open-challenge-round",
-					Short:     "Open the funded verification round 2",
+					Short:     "Open the funded challenge round of a task (verification round 2, or the challenge of a published panel verdict)",
 				},
 				{
 					RpcMethod:      "SettleTask",

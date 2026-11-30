@@ -1970,6 +1970,29 @@
       "note": "Verification profile, thresholds, batch verification and metrics frame recursively in proto field-number order; manifest_hash and generation_type are retained execution inputs."
     },
     {
+      "domain": "TRUEOPEN_PROOF_VERDICT_RESULT_V1",
+      "framing": "H_FIELDS_V1",
+      "fields": [
+        "chain_id",
+        "task_id",
+        "verify_round",
+        "verifier_operator_address",
+        "opening_hash",
+        "proof_hash",
+        "verdict",
+        "position_verdicts"
+      ],
+      "producer": "a Verifier assigned to a round of the anchor-audit panel; the Task Keeper recomputes it from the revealed ProofVerdictResultV1",
+      "consumers": "ResultReceiptV3.verifier_value_root on a panel round, and through it TRUEOPEN_RESULT_COMMITMENT_V3",
+      "store": "ResultReceiptState.verifier_value_root and ResultReceiptState.proof_verdict",
+      "event": "-",
+      "query": "QueryTask retained ResultReceipt",
+      "contract_section": "Public wire domain TRUEOPEN_PROOF_VERDICT_RESULT_V1",
+      "registered_in_contract": true,
+      "preimage_diverges_from_contract": false,
+      "note": "verify_round and verdict are uint32_be. position_verdicts is a single field: uint32_be(count) followed, in message order, by uint64_be(position) || uint32_be(verdict) per entry. The reason strings of the position verdicts are informational and stay out of the preimage."
+    },
+    {
       "domain": "TRUEOPEN_QUERY_RPC_V1",
       "framing": "H_FIELDS_V1",
       "fields": [

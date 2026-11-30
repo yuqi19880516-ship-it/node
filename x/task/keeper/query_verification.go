@@ -162,7 +162,7 @@ func (q *queryServer) VerifyCommit(ctx context.Context, req *types.QueryVerifyCo
 	if _, err := requireQueryHash32("task_id", req.TaskId); err != nil {
 		return nil, err
 	}
-	if !isPhase0VerifyRound(req.VerifyRound) {
+	if !q.commitRoundQueryable(ctx, req.TaskId, req.VerifyRound) {
 		return nil, status.Error(codes.InvalidArgument, "verify_round must be 1 or 2")
 	}
 	verifier, err := q.requireCanonicalAddress("verifier_operator_address", req.VerifierOperatorAddress)
@@ -183,6 +183,19 @@ func (q *queryServer) VerifyCommit(ctx context.Context, req *types.QueryVerifyCo
 	return &types.QueryVerifyCommitResponse{Commit: commit}, nil
 }
 
+// commitRoundQueryable is the round domain of the commit and result lookups:
+// the two verification rounds of any task, and every panel round (panel, late
+// and challenge round) recorded in the audit row of a task whose anchor audit
+// is decided by a Verifier panel. Their rows are kept under the same commit
+// key.
+func (q *queryServer) commitRoundQueryable(ctx context.Context, taskID []byte, verifyRound uint32) bool {
+	if isPhase0VerifyRound(verifyRound) {
+		return true
+	}
+	_, _, found := q.k.anchorPanelRoundOf(ctx, taskID, verifyRound)
+	return found
+}
+
 // ResultReceipt performs the authoritative (task, round, verifier)
 // lookup; never substituted by a settlement aggregate.
 func (q *queryServer) ResultReceipt(ctx context.Context, req *types.QueryResultReceiptRequest) (*types.QueryResultReceiptResponse, error) {
@@ -192,7 +205,7 @@ func (q *queryServer) ResultReceipt(ctx context.Context, req *types.QueryResultR
 	if _, err := requireQueryHash32("task_id", req.TaskId); err != nil {
 		return nil, err
 	}
-	if !isPhase0VerifyRound(req.VerifyRound) {
+	if !q.commitRoundQueryable(ctx, req.TaskId, req.VerifyRound) {
 		return nil, status.Error(codes.InvalidArgument, "verify_round must be 1 or 2")
 	}
 	verifier, err := q.requireCanonicalAddress("verifier_operator_address", req.VerifierOperatorAddress)

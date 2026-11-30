@@ -26,11 +26,13 @@ const (
 	// anchorPanelStepProvisional: the round's PASS or REJECT becomes the
 	// provisional verdict and the publication period starts.
 	anchorPanelStepProvisional
-	// anchorPanelStepRetry: an initial round without a conclusion; the chain
-	// opens one retry round with other members.
-	anchorPanelStepRetry
-	// anchorPanelStepWorkerTimeout: the Worker's material was not obtainable, or
-	// two rounds in a row reached no conclusion.
+	// anchorPanelStepNoVerdict: the round reached no decision. An audit has
+	// one automatic panel round; members that do not respond are their own
+	// loss, so the audit ends without a verdict. Its task is settled like a
+	// verification round without consensus: refunded, nobody paid, no fault.
+	anchorPanelStepNoVerdict
+	// anchorPanelStepWorkerTimeout: the threshold of members could not obtain
+	// the Worker's material.
 	anchorPanelStepWorkerTimeout
 	// anchorPanelStepReauditDone: a re-audit round closed; anchorReauditOutcome
 	// gives the final verdict.
@@ -83,51 +85,6 @@ func anchorPanelTally(round types.AnchorPanelRoundState) (pass, reject, unavaila
 	return pass, reject, unavailable
 }
 
-// anchorPanelRoundResult is the result of a round at `height`:
-//
-//   - threshold equal votes decide at once (PASS, REJECT or UNAVAILABLE);
-//   - otherwise the round stays open (UNSPECIFIED) until its vote deadline has
-//     passed, and then it is inconclusive (NO_VERDICT);
-//   - a round whose panel could not be drawn (no members) is inconclusive as
-//     soon as it is evaluated.
-//
-// A threshold of zero, or above the panel size, can never be met by a vote and
-// is treated like an undrawn panel rather than letting one vote decide.
-func anchorPanelRoundResult(round types.AnchorPanelRoundState, threshold uint32, height uint64) types.AnchorVerdictV1 {
-	if round.ClosedHeight != 0 {
-		return round.Result
-	}
-	members := uint32(len(round.Members))
-	if members == 0 || threshold == 0 || threshold > members {
-		return types.AnchorVerdictV1_ANCHOR_VERDICT_V1_NO_VERDICT
-	}
-	pass, reject, unavailable := anchorPanelTally(round)
-	// At most one value can reach a threshold above half of the panel; for a
-	// threshold at or below half, PASS and REJECT could both reach it, and the
-	// order below (REJECT, then UNAVAILABLE, then PASS) would make the outcome
-	// depend on nothing but the counts, never on arrival order. Parameter
-	// validation requires threshold > members/2, so this is defence in depth.
-	switch {
-	case reject >= threshold && pass >= threshold:
-		return types.AnchorVerdictV1_ANCHOR_VERDICT_V1_NO_VERDICT
-	case reject >= threshold:
-		return types.AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT
-	case unavailable >= threshold:
-		return types.AnchorVerdictV1_ANCHOR_VERDICT_V1_UNAVAILABLE
-	case pass >= threshold:
-		return types.AnchorVerdictV1_ANCHOR_VERDICT_V1_PASS
-	}
-	if round.VoteDeadlineHeight != 0 && height > round.VoteDeadlineHeight {
-		return types.AnchorVerdictV1_ANCHOR_VERDICT_V1_NO_VERDICT
-	}
-	if pass+reject+unavailable == members {
-		// Everybody voted and no value reached the threshold: waiting for the
-		// deadline cannot change anything.
-		return types.AnchorVerdictV1_ANCHOR_VERDICT_V1_NO_VERDICT
-	}
-	return types.AnchorVerdictV1_ANCHOR_VERDICT_V1_UNSPECIFIED
-}
-
 // anchorPanelStepAfter maps a closed round to what follows it.
 func anchorPanelStepAfter(kind types.AnchorPanelRoundKindV1, result types.AnchorVerdictV1) (anchorPanelNextStep, types.AnchorTimeoutReasonV1) {
 	none := types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_UNSPECIFIED
@@ -142,11 +99,8 @@ func anchorPanelStepAfter(kind types.AnchorPanelRoundKindV1, result types.Anchor
 		return anchorPanelStepProvisional, none
 	case types.AnchorVerdictV1_ANCHOR_VERDICT_V1_UNAVAILABLE:
 		return anchorPanelStepWorkerTimeout, types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_UNAVAILABLE
-	default: // inconclusive
-		if kind == types.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_INITIAL {
-			return anchorPanelStepRetry, none
-		}
-		return anchorPanelStepWorkerTimeout, types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE
+	default: // no decision
+		return anchorPanelStepNoVerdict, types.AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE
 	}
 }
 
@@ -165,40 +119,6 @@ func anchorReauditOutcome(provisional, reaudit types.AnchorVerdictV1) (final typ
 		return reaudit, true, types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_REAUDIT
 	}
 	return provisional, false, types.AnchorResultSourceV1_ANCHOR_RESULT_SOURCE_V1_VERIFIER_PANEL
-}
-
-// anchorPanelMissedMembers lists, in member order, the members of a closed
-// round that count as having missed it: those that cast no vote, and those
-// that voted UNAVAILABLE although every other member obtained the material
-// (voted PASS or REJECT). In a panel of one there is no other member to
-// contradict an UNAVAILABLE vote, so it is never counted.
-func anchorPanelMissedMembers(round types.AnchorPanelRoundState) []string {
-	var missed []string
-	for _, m := range round.Members {
-		v, voted := anchorPanelVoteOf(round, m)
-		if !voted {
-			missed = append(missed, m)
-			continue
-		}
-		if v.Verdict != types.AnchorVerdictV1_ANCHOR_VERDICT_V1_UNAVAILABLE || len(round.Members) < 2 {
-			continue
-		}
-		othersObtained := true
-		for _, other := range round.Members {
-			if other == m {
-				continue
-			}
-			ov, ok := anchorPanelVoteOf(round, other)
-			if !ok || (ov.Verdict != types.AnchorVerdictV1_ANCHOR_VERDICT_V1_PASS && ov.Verdict != types.AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT) {
-				othersObtained = false
-				break
-			}
-		}
-		if othersObtained {
-			missed = append(missed, m)
-		}
-	}
-	return missed
 }
 
 // anchorPanelWrongVoters lists, in round then member order and without

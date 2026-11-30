@@ -34,102 +34,6 @@ func (b panelRecordingBank) SendCoinsFromModuleToAccount(_ context.Context, modu
 	return nil
 }
 
-// The re-audit fee is taken from the opener when it asks and returned only
-// when the re-audit overturns the published verdict.
-func TestReauditFeeIsEscrowedAndReturnedOnlyOnOverturn(t *testing.T) {
-	for _, overturn := range []bool{true, false} {
-		f := newAnchorPanelFixture(t, 4_000, 9)
-		log := &[]panelBankTransfer{}
-		f.keeper.bankKeeper = panelRecordingBank{BankKeeper: f.keeper.bankKeeper, log: log}
-		f.server = msgServer{k: f.keeper}
-		audit := f.publish(t, voteReject)
-		opener := sdk.AccAddress(bytes.Repeat([]byte{0xd1}, 20)).String()
-		_, err := f.server.RequestAnchorReaudit(f.at(int64(audit.ProvisionalHeight+1)), f.reauditMsg(opener, 100))
-		require.NoError(t, err)
-		require.Equal(t, []panelBankTransfer{{from: opener, to: shared.TaskChallengeEffectModuleName, amount: 2}}, *log)
-		reaudit := f.assign(t)
-		verdict := voteReject
-		if overturn {
-			verdict = votePass
-		}
-		f.castVotes(t, reaudit, reaudit.AssignmentHeight+1, verdict, verdict)
-		if overturn {
-			require.Equal(t, panelBankTransfer{from: shared.TaskChallengeEffectModuleName, to: opener, amount: 2}, (*log)[1])
-			require.Len(t, *log, 2)
-		} else {
-			require.Len(t, *log, 1)
-		}
-	}
-}
-
-// A vote is taken only from a member of the round, signed by its service, on
-// the opening and proof the chain recorded, while the round is open, and once.
-func TestPanelVoteRules(t *testing.T) {
-	f := newAnchorPanelFixture(t, 4_000, 6)
-	round := f.assign(t)
-	at := round.AssignmentHeight + 1
-	member := round.Members[0]
-	cast := func(height uint64, mutate func(*types.MsgSubmitAnchorPanelVote)) (*types.MsgSubmitAnchorPanelVoteResponse, error) {
-		msg := f.voteMsg(round, member, votePass)
-		mutate(msg)
-		return f.server.SubmitAnchorPanelVote(f.at(int64(height)), msg)
-	}
-	outsider := ""
-	for _, candidate := range f.candidates {
-		if !anchorPanelMember(round, candidate) {
-			outsider = candidate
-		}
-	}
-	for name, test := range map[string]struct {
-		mutate func(*types.MsgSubmitAnchorPanelVote)
-		want   string
-	}{
-		"not a member": {func(m *types.MsgSubmitAnchorPanelVote) {
-			m.VerifierOperatorAddress, m.SubmitterAddress = outsider, outsider
-		}, "not a member"},
-		"the Worker": {func(m *types.MsgSubmitAnchorPanelVote) {
-			m.VerifierOperatorAddress, m.SubmitterAddress = f.worker, f.worker
-		}, "not a member"},
-		"not its service":     {func(m *types.MsgSubmitAnchorPanelVote) { m.SubmitterAddress = f.builders[0] }, "current service"},
-		"another proof":       {func(m *types.MsgSubmitAnchorPanelVote) { m.ProofHash = bytes32(0xee) }, "different opening or proof"},
-		"another opening":     {func(m *types.MsgSubmitAnchorPanelVote) { m.OpeningHash = bytes32(0xee) }, "different opening or proof"},
-		"another round":       {func(m *types.MsgSubmitAnchorPanelVote) { m.PanelRound = 9 }, "no panel round"},
-		"missing positions":   {func(m *types.MsgSubmitAnchorPanelVote) { m.Verdicts = m.Verdicts[:1] }, "exactly the"},
-		"verdict mismatch":    {func(m *types.MsgSubmitAnchorPanelVote) { m.Verdict = voteReject }, "at least one rejected position"},
-		"no-verdict vote":     {func(m *types.MsgSubmitAnchorPanelVote) { m.Verdict = noVerdict }, "PASS, REJECT or UNAVAILABLE"},
-		"unavailable + rows":  {func(m *types.MsgSubmitAnchorPanelVote) { m.Verdict = voteUnavailable }, "carries no position verdicts"},
-		"bad operator string": {func(m *types.MsgSubmitAnchorPanelVote) { m.VerifierOperatorAddress = "x" }, "verifier_operator_address"},
-	} {
-		_, err := cast(at, test.mutate)
-		require.ErrorContains(t, err, test.want, name)
-	}
-	_, err := cast(round.AssignmentHeight-1, func(*types.MsgSubmitAnchorPanelVote) {})
-	require.ErrorContains(t, err, "not assigned yet")
-	_, err = cast(round.VoteDeadlineHeight+1, func(*types.MsgSubmitAnchorPanelVote) {})
-	require.ErrorContains(t, err, "vote deadline")
-	require.Empty(t, f.round(t).Votes, "a refused vote writes nothing")
-
-	response, err := cast(round.VoteDeadlineHeight, func(*types.MsgSubmitAnchorPanelVote) {})
-	require.NoError(t, err, "the deadline height itself is open")
-	require.Equal(t, shared.MutationStatusV1_MUTATION_STATUS_V1_APPLIED, response.Status)
-	response, err = cast(round.VoteDeadlineHeight, func(*types.MsgSubmitAnchorPanelVote) {})
-	require.NoError(t, err)
-	require.Equal(t, shared.MutationStatusV1_MUTATION_STATUS_V1_NOOP, response.Status, "the same vote again changes nothing")
-	_, err = f.server.SubmitAnchorPanelVote(f.at(int64(round.VoteDeadlineHeight)), f.voteMsg(round, member, voteUnavailable))
-	require.ErrorContains(t, err, "cannot be changed")
-	require.Len(t, f.round(t).Votes, 1)
-
-	// After the round closed, a member's own vote is still answered, a new one refused.
-	f.castVotes(t, types.AnchorPanelRoundState{PanelRound: round.PanelRound, Members: round.Members[1:]}, round.VoteDeadlineHeight, votePass)
-	require.NotZero(t, f.round(t).ClosedHeight)
-	response, err = cast(round.VoteDeadlineHeight, func(*types.MsgSubmitAnchorPanelVote) {})
-	require.NoError(t, err)
-	require.True(t, response.RoundClosed)
-	require.Equal(t, shared.MutationStatusV1_MUTATION_STATUS_V1_NOOP, response.Status)
-	_, err = f.server.SubmitAnchorPanelVote(f.at(int64(round.VoteDeadlineHeight)), f.voteMsg(round, round.Members[2], votePass))
-	require.ErrorContains(t, err, "is closed")
-}
-
 // A panel audit takes no validator vote, and an audit under the validator
 // vote takes no panel vote.
 func TestPanelAndValidatorVotesDoNotMix(t *testing.T) {
@@ -141,15 +45,19 @@ func TestPanelAndValidatorVotesDoNotMix(t *testing.T) {
 	legacy.submitReceipt(t)
 	state := legacy.sampleRound(t)
 	legacy.openAndProveSampled(t, state)
-	_, err = legacy.server.SubmitAnchorPanelVote(legacy.at(int64(state.SampleHeight+3)), &types.MsgSubmitAnchorPanelVote{
-		TaskId: legacy.taskID, PanelRound: 2, OpeningHash: bytes32(0x0c), ProofHash: bytes32(0x0d), Verdict: voteUnavailable,
-		VerifierOperatorAddress: legacy.operators[1], SubmitterAddress: legacy.operators[1],
+	_, err = legacy.server.SubmitVerifyCommit(legacy.at(int64(state.SampleHeight+3)), &types.MsgSubmitVerifyCommit{
+		Commit: types.VerifyCommitV1{
+			SchemaVersion: 1, ChainId: sdkChainID(legacy.ctx), TaskId: legacy.taskID, VerifyRound: 2,
+			VerifierOperatorAddress: legacy.operators[1], ServiceAuthorizationNonce: 7, CommitHash: bytes32(0x0c),
+			ExpiryHeight: 1 << 40, ServiceSignature: bytes.Repeat([]byte{9}, 64),
+		},
+		SubmitterAddress: legacy.operators[1],
 	})
-	require.ErrorContains(t, err, "not decided by a Verifier panel")
-	_, err = legacy.server.RequestAnchorReaudit(legacy.at(int64(state.SampleHeight+3)), &types.MsgRequestAnchorReaudit{
-		TaskId: legacy.taskID, OpenerAddress: legacy.operators[1], MaxFee: shared.NewAmount(10),
+	require.Error(t, err, "an audit under the validator vote has no panel round to commit to")
+	_, err = legacy.server.OpenChallengeRound(legacy.at(int64(state.SampleHeight+3)), &types.MsgOpenChallengeRound{
+		TaskId: legacy.taskID, OpenerAddress: legacy.operators[1], MaxTotalDebit: shared.NewAmount(10),
 	})
-	require.ErrorContains(t, err, "not decided by a Verifier panel")
+	require.ErrorContains(t, err, anchorOnlyNoChallengeReason, "an audit under the validator vote has no round to challenge")
 }
 
 // Under modes 0 and 1 nothing of the panel audit exists: the audit row, its
@@ -237,9 +145,13 @@ func TestMissingPanelBeaconNeverFaultsTheWorker(t *testing.T) {
 	f.sweep(t, window.AssignmentDeadlineHeight)
 	audit := f.reload(t)
 	require.Equal(t, noVerdict, audit.PanelRounds[0].Result)
-	require.Len(t, audit.PanelRounds, 2)
-	require.Zero(t, audit.ResultHeight)
+	require.Len(t, audit.PanelRounds, 1)
+	require.Equal(t, noVerdict, audit.TaskVerdict, "the audit ends without a verdict")
+	require.NotZero(t, audit.ResultHeight)
 	require.Empty(t, *f.faults)
+	settlement, err := f.settleNow(t, audit.ResultHeight+1)
+	require.NoError(t, err)
+	f.requireUnverifiedRefunded(t, settlement)
 }
 
 // The sweep never returns an error for one task's broken rows: the task is
@@ -251,12 +163,14 @@ func TestPanelSweepSurvivesABrokenRow(t *testing.T) {
 	require.NoError(t, f.keeper.AnchorPanelSelection.Set(f.ctx, f.taskKey, internaltypes.AnchorPanelSelectionStoreState{
 		TaskId: f.taskID, PanelRound: 2, Window: []byte{0xff, 0xff, 0xff},
 	}))
-	require.Equal(t, uint64(2), f.sweep(t, due), "the broken round is closed, then its re-assignment is opened")
+	require.Equal(t, uint64(1), f.sweep(t, due), "the broken round is closed without a decision")
 	audit := f.reload(t)
 	require.Equal(t, noVerdict, audit.PanelRounds[0].Result)
-	require.Len(t, audit.PanelRounds, 2)
+	require.Len(t, audit.PanelRounds, 1)
+	require.Equal(t, noVerdict, audit.TaskVerdict)
 
 	// A due entry whose audit row is gone.
+	require.NoError(t, f.keeper.setAnchorPanelDue(f.ctx, f.taskKey, due+5))
 	require.NoError(t, f.keeper.AnchorAudit.Remove(f.ctx, f.taskKey))
 	visited, err := f.keeper.processAnchorPanelDue(f.at(int64(f.dueHeight(t))), f.dueHeight(t), 10)
 	require.NoError(t, err)
@@ -265,26 +179,28 @@ func TestPanelSweepSurvivesABrokenRow(t *testing.T) {
 	require.Error(t, err, "the orphaned entry is removed")
 }
 
-// EndBlock runs at most one candidate-pool scan per block: a second
-// re-assignment due in the same block waits for the next one.
-func TestPanelSweepScansThePoolOncePerBlock(t *testing.T) {
-	f := newAnchorPanelFixture(t, 4_000, 7)
+// An audit has exactly one automatic panel round. A round nobody answers ends
+// the audit without a verdict in the same visit: no second round is opened,
+// then or in any later block, and the Worker is paid.
+func TestNoSecondAutomaticRoundIsOpened(t *testing.T) {
+	f := newAnchorPanelFixture(t, 4_000, 9)
 	round := f.assign(t)
 	height := round.VoteDeadlineHeight + 1
-	granted, err := f.keeper.takeAnchorPanelScan(f.ctx, height)
-	require.NoError(t, err)
-	require.True(t, granted)
-	granted, err = f.keeper.takeAnchorPanelScan(f.ctx, height)
-	require.NoError(t, err)
-	require.False(t, granted)
-
-	// The block's scan is spent: the silent round is closed, its re-assignment waits.
-	require.Equal(t, uint64(2), f.sweep(t, height))
+	require.Equal(t, uint64(1), f.sweep(t, height))
 	audit := f.reload(t)
 	require.Len(t, audit.PanelRounds, 1)
-	require.Equal(t, height+1, f.dueHeight(t))
-	require.Equal(t, uint64(1), f.sweep(t, height+1))
-	require.Len(t, f.reload(t).PanelRounds, 2)
+	require.Equal(t, noVerdict, audit.PanelRounds[0].Result)
+	require.Equal(t, noVerdict, audit.TaskVerdict)
+	require.Equal(t, height, audit.ResultHeight)
+	for later := height + 1; later < height+200; later += 37 {
+		require.Zero(t, f.sweep(t, later), "nothing is left for the queue")
+	}
+	require.Len(t, f.reload(t).PanelRounds, 1, "six further eligible operators are not drawn")
+	f.requireNoPanelWork(t)
+	settlement, err := f.settleNow(t, height+1)
+	require.NoError(t, err)
+	f.requireUnverifiedRefunded(t, settlement)
+	require.Empty(t, *f.faults)
 }
 
 // If the sweep never runs, settlement still reads the right outcome: a verdict
@@ -309,7 +225,7 @@ func TestSettlementDoesNotDependOnTheSweep(t *testing.T) {
 	require.ErrorContains(t, err, "pending until")
 	settlement, err = stalled.settleNow(t, audit.VerdictDeadlineHeight)
 	require.NoError(t, err)
-	stalled.requirePaidInFull(t, settlement)
+	stalled.requireUnverifiedRefunded(t, settlement)
 	require.Empty(t, *stalled.faults)
 	audit = stalled.reload(t)
 	require.Equal(t, noVerdict, audit.TaskVerdict)
@@ -323,10 +239,10 @@ func TestSettlementDoesNotDependOnTheSweep(t *testing.T) {
 // rounds, the publication window and a re-audit.
 func TestPanelVerdictDeadlineCoversTheSchedule(t *testing.T) {
 	f := newAnchorPanelFixtureBeforeProof(t, 4_000, 6)
-	span, ok := anchorPanelSelectionSpanBlocks(f.params)
+	span, ok := f.params.AnchorPanelRoundSpanBlocks()
 	require.True(t, ok)
 	require.Equal(t, uint64(1+1+1+1)+panelVoteWindow+1, span)
-	want := f.audit.ProofDeadlineHeight + f.params.Verification.AnchorVerdictWindowBlocks + 3*span + panelPublication
+	want := f.audit.ProofDeadlineHeight + f.params.Verification.AnchorVerdictWindowBlocks + 2*span + panelPublication
 	require.Equal(t, want, f.audit.VerdictDeadlineHeight)
 }
 
@@ -363,7 +279,8 @@ func TestPanelIndexesAreRebuiltOnImport(t *testing.T) {
 	choosing.sweep(t, 500)
 	audit = choosing.reload(t)
 	require.Equal(t, noVerdict, audit.PanelRounds[0].Result)
-	require.Len(t, audit.PanelRounds, 2)
+	require.Len(t, audit.PanelRounds, 1)
+	require.Equal(t, noVerdict, audit.TaskVerdict, "the audit ends without a verdict; the Worker is paid")
 
 	published := newAnchorPanelFixture(t, 4_000, 7)
 	audit = published.publish(t, votePass)
@@ -436,6 +353,10 @@ func TestPanelAuditIsCleanedUp(t *testing.T) {
 	require.NoError(t, f.keeper.setAnchorPanelDue(f.ctx, f.taskKey, 7))
 	core := mustCore(t, f.anchorOnlyFixture)
 	cleanupAt := core.GetTaskFinalityHeight() + core.EvidenceRetentionBlocksSnapshot
+	// The rows stay through the audit's own verdict deadline.
+	if cleanupAt <= audit.VerdictDeadlineHeight {
+		cleanupAt = audit.VerdictDeadlineHeight + 1
+	}
 	for i := 0; i < 200; i++ {
 		processed, err := f.keeper.processEvidenceCleanupEndBlock(f.at(int64(cleanupAt)), cleanupAt, 16)
 		require.NoError(t, err)
@@ -445,6 +366,10 @@ func TestPanelAuditIsCleanedUp(t *testing.T) {
 	}
 	_, err = f.keeper.AnchorAudit.Get(f.ctx, f.taskKey)
 	require.Error(t, err)
+	groups, err := f.keeper.AnchorProofGroupIndex.Iterate(f.ctx, nil)
+	require.NoError(t, err)
+	require.False(t, groups.Valid(), "the proof listing goes with the audit row")
+	require.NoError(t, groups.Close())
 	_, err = f.keeper.AnchorPanelDueHeight.Get(f.ctx, f.taskKey)
 	require.Error(t, err)
 	iter, err := f.keeper.AnchorPanelDueIndex.Iterate(f.ctx, nil)
@@ -571,11 +496,15 @@ func TestAuditInFlightAtTheSwitchStaysOnTheValidatorVote(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, has)
 	voteAt := state.SampleHeight + 3
-	_, err = f.server.SubmitAnchorPanelVote(f.at(int64(voteAt)), &types.MsgSubmitAnchorPanelVote{
-		TaskId: f.taskID, PanelRound: 2, OpeningHash: got.OpeningHash, ProofHash: got.WorkerProofHash, Verdict: voteUnavailable,
-		VerifierOperatorAddress: f.operators[1], SubmitterAddress: f.operators[1],
+	_, err = f.server.SubmitVerifyCommit(f.at(int64(voteAt)), &types.MsgSubmitVerifyCommit{
+		Commit: types.VerifyCommitV1{
+			SchemaVersion: 1, ChainId: sdkChainID(f.ctx), TaskId: f.taskID, VerifyRound: 2,
+			VerifierOperatorAddress: f.operators[1], ServiceAuthorizationNonce: 7, CommitHash: got.OpeningHash,
+			ExpiryHeight: 1 << 40, ServiceSignature: bytes.Repeat([]byte{9}, 64),
+		},
+		SubmitterAddress: f.operators[1],
 	})
-	require.ErrorContains(t, err, "not decided by a Verifier panel")
+	require.Error(t, err, "an audit sampled before the switch has no panel round to commit to")
 	visited, err := f.keeper.processAnchorPanelDue(f.at(int64(state.VerdictDeadlineHeight)), state.VerdictDeadlineHeight, 10)
 	require.NoError(t, err)
 	require.Zero(t, visited)

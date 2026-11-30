@@ -7,7 +7,6 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
-	hubtypes "github.com/TrueOpen/node/x/hub/types"
 	shared "github.com/TrueOpen/node/x/shared/types"
 	"github.com/TrueOpen/node/x/task/types"
 )
@@ -33,7 +32,7 @@ func TestPanelPayoutsFollowSeatsVotesAndBudget(t *testing.T) {
 	first := feeRound(true, true, false)
 	second := feeRound(true, false, false)
 
-	payouts, seat, net, maintenance, err := appendAnchorPanelPayouts(nil, []types.AnchorPanelRoundState{first, second}, fee, maintenanceBps, 285, 15, 0, 1_000)
+	payouts, seat, net, maintenance, err := appendAnchorPanelPayouts(nil, []types.AnchorPanelRoundState{first, second}, nil, fee, maintenanceBps, 285, 15, 0, 1_000)
 	require.NoError(t, err)
 	require.Equal(t, uint64(25), seat)
 	require.Len(t, payouts, 3)
@@ -49,13 +48,13 @@ func TestPanelPayoutsFollowSeatsVotesAndBudget(t *testing.T) {
 	require.Equal(t, uint64(15+3*1+3*25), maintenance, "three unvoted seats go to the treasury")
 
 	// 300 already committed and 100 of gas: 500 covers one round fee, not two.
-	payouts, _, net, maintenance, err = appendAnchorPanelPayouts(nil, []types.AnchorPanelRoundState{first, second}, fee, maintenanceBps, 285, 15, 100, 500)
+	payouts, _, net, maintenance, err = appendAnchorPanelPayouts(nil, []types.AnchorPanelRoundState{first, second}, nil, fee, maintenanceBps, 285, 15, 100, 500)
 	require.NoError(t, err)
 	require.Len(t, payouts, 2, "the second round does not fit the budget and is not paid")
 	require.Equal(t, uint64(285+2*24), net)
 	require.Equal(t, uint64(15+2*1+25), maintenance)
 
-	payouts, seat, _, _, err = appendAnchorPanelPayouts(nil, []types.AnchorPanelRoundState{first}, 0, maintenanceBps, 0, 0, 0, 1_000)
+	payouts, seat, _, _, err = appendAnchorPanelPayouts(nil, []types.AnchorPanelRoundState{first}, nil, 0, maintenanceBps, 0, 0, 0, 1_000)
 	require.NoError(t, err)
 	require.Empty(t, payouts, "a task that is worth nothing pays no panel")
 	require.Zero(t, seat)
@@ -77,16 +76,18 @@ func TestPaidPanelRoundsLeaveOutUndrawnAndReauditRounds(t *testing.T) {
 	require.Empty(t, anchorPanelPaidRounds(nil))
 }
 
-// An automatic re-assignment is a second paid round: the members of both
-// rounds that voted are paid, from what the user reserved.
-func TestReassignedRoundIsPaidAsWell(t *testing.T) {
+// The round a late submission opens is a second paid round: the members of
+// both rounds that voted are paid, from what the user reserved. A vote is
+// paid whatever its value, UNAVAILABLE included.
+func TestLateRoundIsPaidAsWell(t *testing.T) {
 	f := newBatchFixture(t, 4_000, 9)
 	f.openAndProveSampled(t, f.audit)
 	f.reload(t)
 	first := f.assign(t)
 	voteAt := first.AssignmentHeight + 1
-	f.castVotes(t, first, voteAt, votePass, voteReject, voteUnavailable)
-	f.sweep(t, voteAt)
+	f.castVotes(t, first, voteAt, voteUnavailable, voteUnavailable)
+	_, err := f.proveAt(voteAt+1, "p-again")
+	require.NoError(t, err)
 	second := f.assign(t)
 	f.castVotes(t, second, second.AssignmentHeight+1, votePass, votePass)
 	audit := f.reload(t)
@@ -94,47 +95,12 @@ func TestReassignedRoundIsPaidAsWell(t *testing.T) {
 	settlement, err := f.settleNow(t, audit.PublicationEndHeight+1)
 	require.NoError(t, err)
 	f.requireAuditedPaid(t, settlement)
-	require.Equal(t, uint32(5), settlement.VerifierPayoutCount)
-	for _, member := range first.Members {
-		require.Equal(t, batchSeatNet, f.credited(member), "every vote is paid, whatever its value")
-	}
+	require.Equal(t, uint32(4), settlement.VerifierPayoutCount)
+	require.Equal(t, batchSeatNet, f.credited(first.Members[0]))
+	require.Equal(t, batchSeatNet, f.credited(first.Members[1]))
+	require.Zero(t, f.credited(first.Members[2]))
 	require.Equal(t, batchSeatNet, f.credited(second.Members[1]))
 	require.Zero(t, f.credited(second.Members[2]))
-	// reserved = Worker gross + five seats + one unvoted seat + refund
+	// reserved = Worker gross + four seats + two unvoted seats + refund
 	require.Equal(t, shared.NewAmount(f.reserved-batchGross-2*batchRoundFee), settlement.RefundAmount)
-}
-
-// The re-audit panel is paid from the fee its opener put up, when the task
-// settles: a seat to each member that voted, the rest to the treasury. A fee
-// that went back to the opener leaves nothing to pay.
-func TestReauditPanelIsPaidFromTheOpenersFee(t *testing.T) {
-	for _, overturn := range []bool{false, true} {
-		f := newBatchFixture(t, 4_000, 9)
-		f.openAndProveSampled(t, f.audit)
-		f.reload(t)
-		audit := f.publish(t, votePass)
-		opener := sdk.AccAddress(bytes.Repeat([]byte{0xd1}, 20)).String()
-		_, err := f.server.RequestAnchorReaudit(f.at(int64(audit.ProvisionalHeight+1)), f.reauditMsg(opener, batchRoundFee))
-		require.NoError(t, err)
-		reaudit := f.assign(t)
-		verdict := votePass
-		if overturn {
-			verdict = voteReject
-		}
-		f.castVotes(t, reaudit, reaudit.AssignmentHeight+1, verdict, verdict)
-		audit = f.reload(t)
-		require.NotZero(t, audit.ResultHeight)
-		_, err = f.settleNow(t, audit.ResultHeight+1)
-		require.NoError(t, err)
-		if overturn {
-			require.Zero(t, f.credited(reaudit.Members[0]), "the fee went back to the opener")
-			require.Zero(t, f.transfers(shared.TaskChallengeEffectModuleName, hubtypes.TreasuryModuleName))
-			continue
-		}
-		require.Equal(t, batchSeat, f.credited(reaudit.Members[0]))
-		require.Equal(t, batchSeat, f.credited(reaudit.Members[1]))
-		require.Zero(t, f.credited(reaudit.Members[2]))
-		require.Equal(t, int64(batchSeat), f.transfers(shared.TaskChallengeEffectModuleName, hubtypes.TreasuryModuleName), "the unvoted seat")
-		require.Equal(t, int64(2*batchSeat), f.transfers(shared.TaskChallengeEffectModuleName, hubtypes.RewardsModuleName))
-	}
 }

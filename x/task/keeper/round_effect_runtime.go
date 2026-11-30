@@ -82,7 +82,7 @@ func (k Keeper) freezeRoundEconomicEffects(
 			return err
 		}
 		for i := range subjects {
-			subjects[i].slashBps = funding.ChallengeFaultSlashBpsSnapshot
+			subjects[i].slashBps = logprobChallengeSlashBps(params, subjects[i].duty, funding.ChallengeFaultSlashBpsSnapshot)
 		}
 	}
 	core, err := k.TaskCore.Get(ctx, taskKey)

@@ -170,6 +170,20 @@ func newLegacyHandraiseFixture(t *testing.T) *legacyHandraiseFixture {
 // Verifiers (which a challenge round leaves out) and five more Verifiers.
 func newLegacyChallengeHandraiseFixture(t *testing.T) *legacyHandraiseFixture {
 	t.Helper()
+	f, worker := prepareLegacyChallenge(t)
+	_, err := f.server.OpenChallengeRound(f.ctx, &types.MsgOpenChallengeRound{
+		TaskId: f.taskID, OpenerAddress: worker.String(), MaxTotalDebit: shared.NewAmount(1_000_000),
+	})
+	require.NoError(t, err)
+	f.openWindow(t, types.ChallengeVerifyRoundV1)
+	return f
+}
+
+// prepareLegacyChallenge stages a logprob task whose round 1 closed with a
+// verdict and whose challenge window is open, and returns an account that can
+// pay for a challenge round.
+func prepareLegacyChallenge(t *testing.T) (*legacyHandraiseFixture, sdk.AccAddress) {
+	t.Helper()
 	f := &legacyHandraiseFixture{verificationFixture: newVerificationFixture(t)}
 	worker := sdk.AccAddress(bytes.Repeat([]byte{0xc0}, 20))
 	f.builders = []string{
@@ -217,12 +231,28 @@ func newLegacyChallengeHandraiseFixture(t *testing.T) *legacyHandraiseFixture {
 	f.keeper.bankKeeper = bank
 	f.server = msgServer{k: f.keeper}
 	require.NoError(t, bank.setBalance(f.ctx, worker, 1_000_000))
-	_, err = f.server.OpenChallengeRound(f.ctx, &types.MsgOpenChallengeRound{
-		TaskId: f.taskID, OpenerAddress: worker.String(), MaxTotalDebit: shared.NewAmount(1_000_000),
-	})
-	require.NoError(t, err)
-	f.openWindow(t, types.ChallengeVerifyRoundV1)
-	return f
+	return f, worker
+}
+
+// A task with Verifiers on round 1 whose anchor audit is decided by a Verifier
+// panel numbers its panel rounds from 2. It has no logprob challenge round:
+// that round would take the same number. The same task without such an audit,
+// or with an audit under modes 0 or 1, opens its challenge round as before.
+func TestLogprobChallengeIsRefusedWhereThePanelOwnsRoundTwo(t *testing.T) {
+	for _, mode := range []uint32{0, 1, anchorAuditModePanel} {
+		f, worker := prepareLegacyChallenge(t)
+		require.NoError(t, f.keeper.AnchorAudit.Set(f.ctx, f.taskKey, types.AnchorAuditState{TaskId: f.taskID, AuditMode: mode}))
+		_, err := f.server.OpenChallengeRound(f.ctx, &types.MsgOpenChallengeRound{
+			TaskId: f.taskID, OpenerAddress: worker.String(), MaxTotalDebit: shared.NewAmount(1_000_000),
+		})
+		if mode == anchorAuditModePanel {
+			require.ErrorContains(t, err, anchorPanelOwnsRoundTwoReason)
+			_, readErr := f.keeper.ReadVerificationRound(f.ctx, types.NewVerifyRoundKey(f.taskKey, types.ChallengeVerifyRoundV1))
+			require.Error(t, readErr, "no round was opened")
+			continue
+		}
+		require.NoError(t, err)
+	}
 }
 
 // handraises builds one hand-raise per window member for verifyRound, in

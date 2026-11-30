@@ -61,6 +61,9 @@ func (gs GenesisState) Validate() error {
 	if err := validateTaskLiabilityCandidateOwnership(gs, nodes); err != nil {
 		return err
 	}
+	if err := ValidateWorkerQuotaGenesis(gs.WorkerQuotas); err != nil {
+		return err
+	}
 	if err := validateIdentityGenesis(gs, nodes, bonds); err != nil {
 		return err
 	}
@@ -421,7 +424,7 @@ func validateTaskLiabilityCandidateOwnership(gs GenesisState, nodes map[string]C
 		case shared.DutyVerifier:
 			counts.verifiers++
 		}
-		if counts.workers > 1 || counts.verifiers > 3 {
+		if counts.workers > 1 || counts.verifiers > MaxVerifierLiabilitiesPerTaskV1 {
 			return fmt.Errorf("task %s exceeds V1 worker/verifier liability bounds", taskKey)
 		}
 		activeByTask[taskKey] = counts
@@ -1033,10 +1036,16 @@ func validateIdentityGenesis(gs GenesisState, nodes map[string]CortexNodeState, 
 			if !exists || !ServiceKeyNonceMatches(node.ServiceAuthorizationNonce, node.GetPreviousServiceAuthorizationNonce(), state.ServiceAuthorizationNonce) {
 				return fmt.Errorf("WORKER_OUTPUT_EVIDENCE responsibility does not match Cortex binding")
 			}
+			// The keepers derive this id from the operator's account bytes, not
+			// from its Bech32 text.
+			operatorBytes, err := sdk.AccAddressFromBech32(state.OperatorAddress)
+			if err != nil {
+				return fmt.Errorf("WORKER_OUTPUT_EVIDENCE operator address is invalid")
+			}
 			expectedID, err := shared.NewCanonicalHashBuilderV1(shared.MustDomain(shared.DomainServiceKeyResponsibilityIDV1)).Raw(
 				shared.EnumBE(uint32(shared.ParticipantType_PARTICIPANT_TYPE_CORTEX)),
 				shared.EnumBE(uint32(ServiceKeyResponsibilityKind_SERVICE_KEY_RESPONSIBILITY_KIND_WORKER_OUTPUT_EVIDENCE)),
-				[]byte(state.SessionId), []byte(state.TaskId), []byte(state.TaskId), []byte(state.OperatorAddress),
+				[]byte(state.SessionId), []byte(state.TaskId), []byte(state.TaskId), operatorBytes,
 			).Sum()
 			if err != nil || !bytes.Equal(expectedID, state.ResponsibilityId) {
 				return fmt.Errorf("WORKER_OUTPUT_EVIDENCE responsibility_id is invalid")
@@ -1500,7 +1509,10 @@ func validateFaultGenesis(faultRows []RoleFaultState, summaryRows []SlashSummary
 			return fmt.Errorf("duplicate slash summary source %d/%s/%d", state.SourceKind, hex.EncodeToString(sourceKey), state.EffectIndex)
 		}
 		summaryID := hex.EncodeToString(state.SlashSummaryId)
-		if _, exists := summaryIDs[summaryID]; exists {
+		// Every slash of one challenge round carries the round id as its
+		// summary id; such rows are told apart by their effect index, which
+		// the source locator above already keeps unique.
+		if _, exists := summaryIDs[summaryID]; exists && state.SourceKind != SlashSourceKind_SLASH_SOURCE_KIND_CHALLENGE_EFFECT {
 			return fmt.Errorf("duplicate slash summary id %s", summaryID)
 		}
 		summaries[locator] = state
